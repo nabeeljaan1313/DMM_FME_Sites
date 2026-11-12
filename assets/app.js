@@ -6,6 +6,8 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({"&":"&am
 const norm = (value) => String(value ?? "").trim();
 const key = (value) => norm(value).toLowerCase().replace(/[\s_-]+/g, " ");
 const debounce = (fn, wait = 150) => { let timer; return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), wait); }; };
+const SHEET_CACHE_KEY = "dmm_sheet_cache_v1";
+const HOME_PAGE_SIZE = 24;
 
 const ICONS = {
   dashboard:'<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="4" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>',
@@ -37,7 +39,8 @@ const state = {
   sites: [], restrictions: [], restrictionMap: new Map(), loadedAt: null,
   route: "dashboard", siteVisible: 80,
   nearbyMap: null, plannerMap: null, plannerDays: [], plannerLocation: null, adminSelectedSite: null,
-  adminTab: "master", adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: ""
+  adminTab: "master", adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: "",
+  homeQuery: "", homeMatches: [], homeVisible: HOME_PAGE_SIZE
 };
 
 function toast(message, type = "success") {
@@ -157,33 +160,52 @@ function normalizeRestrictions(text) {
   }).filter((item) => item.siteId);
 }
 
-async function loadData({silent = false} = {}) {
+function applySheetData(masterCsv, restrictionCsv, loadedAt = new Date()) {
+  state.sites = normalizeMaster(masterCsv);
+  state.restrictions = normalizeRestrictions(restrictionCsv);
+  state.restrictionMap = new Map(state.restrictions.map((item) => [item.siteId.toUpperCase(), item]));
+  state.sites.forEach((site) => {
+    site.restriction = state.restrictionMap.get(site.siteId.toUpperCase()) || null;
+    if (site.restriction) site.search += ` no photo restricted ${site.restriction.reason} ${site.restriction.district} ${site.restriction.region}`.toLowerCase();
+  });
+  state.loadedAt = loadedAt;
+}
+
+function restoreSheetCache() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(SHEET_CACHE_KEY) || "null");
+    if (!cached?.masterCsv || !cached?.restrictionCsv) return false;
+    applySheetData(cached.masterCsv, cached.restrictionCsv, new Date(cached.savedAt || Date.now()));
+    return true;
+  } catch { return false; }
+}
+
+function saveSheetCache(masterCsv, restrictionCsv) {
+  try { localStorage.setItem(SHEET_CACHE_KEY, JSON.stringify({masterCsv, restrictionCsv, savedAt:Date.now()})); }
+  catch (error) { console.warn("Sheet cache unavailable", error); }
+}
+
+async function loadData({silent = false, background = false} = {}) {
   const progress = $("loadingProgress"), message = $("loadingMessage");
   if (!silent) { progress.style.width = "18%"; message.textContent = "Connecting to the MASTER sheet…"; }
   $("refreshBtn")?.classList.add("loading");
   try {
     const [masterCsv, restrictionCsv] = await Promise.all([fetchSheet(CONFIG.MASTER_GID), fetchSheet(CONFIG.RESTRICTIONS_GID)]);
     if (!silent) { progress.style.width = "68%"; message.textContent = "Building site intelligence…"; }
-    state.sites = normalizeMaster(masterCsv);
-    state.restrictions = normalizeRestrictions(restrictionCsv);
-    state.restrictionMap = new Map(state.restrictions.map((item) => [item.siteId.toUpperCase(), item]));
-    state.sites.forEach((site) => {
-      site.restriction = state.restrictionMap.get(site.siteId.toUpperCase()) || null;
-      if (site.restriction) site.search += ` no photo restricted ${site.restriction.reason} ${site.restriction.district} ${site.restriction.region}`.toLowerCase();
-    });
-    state.loadedAt = new Date();
+    applySheetData(masterCsv, restrictionCsv);
+    saveSheetCache(masterCsv, restrictionCsv);
     updateSyncState();
     renderCurrentView();
     if (!silent) {
       progress.style.width = "100%"; message.textContent = `${state.sites.length.toLocaleString()} sites ready`;
       setTimeout(() => $("loadingScreen").classList.add("hidden"), 260);
-    } else toast("Live data refreshed");
+    } else if (!background) toast("Live data refreshed");
   } catch (error) {
     console.error(error);
     if (!silent) {
       message.textContent = error.message || "Unable to load site data";
       progress.style.background = "var(--danger)";
-    } else toast(error.message || "Refresh failed", "error");
+    } else if (!background) toast(error.message || "Refresh failed", "error");
   } finally { $("refreshBtn")?.classList.remove("loading"); }
 }
 
@@ -279,44 +301,62 @@ function renderDashboard() {
   const fmes = fmeCounts();
   const ftkSites = state.sites.filter((site) => site.isNewInstall).length;
   const unassigned = state.sites.filter((site) => !site.owner && !site.isNewInstall).length;
-  view.innerHTML = `<section class="home-search-hero"><div class="home-search-title"><span>STC · HUAWEI FIELD OPERATIONS</span><h2>Find any DMM site</h2><p>${state.sites.length.toLocaleString()} sites ready</p></div><div class="hero-search"><div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" placeholder="Search Site ID, FME or site type" inputmode="search" autocomplete="off"></div></div></section>
-    <section class="home-search-results" id="homeSearchResults" hidden><div class="result-meta"><span id="homeSearchMeta"></span><button class="clear-search" id="clearHomeSearch">Clear results</button></div><div class="site-list home-site-grid" id="homeSiteList"></div></section>
+  view.innerHTML = `<section class="home-search-hero"><div class="home-search-title"><span>STC · HUAWEI FIELD OPERATIONS</span><h2>Find any DMM site</h2><p>${state.sites.length.toLocaleString()} sites ready</p></div><div class="hero-search"><div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" placeholder="Search Site ID, FME or site type" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div></div></section>
+    <section class="home-search-results" id="homeSearchResults" hidden><div class="result-meta"><span id="homeSearchMeta"></span><button class="clear-search" id="clearHomeSearch">Clear results</button></div><div class="site-list home-site-grid" id="homeSiteList"></div><div class="load-more" id="homeLoadMore"></div></section>
     <div id="dashboardOverview" class="home-filter-grid">
       <button class="summary-total-card" data-home-filter="__all__"><span>Total sites</span><strong>${state.sites.length.toLocaleString()}</strong><small>View live directory</small></button>
       ${summaryGroupCard("FME team 01",fmes.slice(0,3))}
       ${summaryGroupCard("FME team 02",fmes.slice(3,6))}
       ${summaryGroupCard("Other sites",[["FTK",ftkSites],["Unassigned",unassigned]])}
     </div>`;
-  $("dashboardSearch").addEventListener("input", debounce(() => { state.homeFilter=""; updateHomeSearch(); },80));
+  $("dashboardSearch").addEventListener("input", debounce(() => { state.homeFilter=""; state.homeQuery=$("dashboardSearch").value; state.homeVisible=HOME_PAGE_SIZE; updateHomeSearch(true); },45));
   $("clearHomeSearch").addEventListener("click",clearHomeSearch);
   view.querySelectorAll("[data-home-filter]").forEach((button) => button.addEventListener("click",() => {
     state.homeFilter = button.dataset.homeFilter;
-    $("dashboardSearch").value = state.homeFilter==="__all__" ? "All sites" : state.homeFilter;
-    updateHomeSearch();
+    state.homeQuery = state.homeFilter==="__all__" ? "All sites" : state.homeFilter;
+    $("dashboardSearch").value = state.homeQuery;
+    state.homeVisible=HOME_PAGE_SIZE; updateHomeSearch(true);
     $("dashboardSearch").focus();
   }));
+  if (state.homeQuery || state.homeFilter) updateHomeSearch(true);
 }
 
 function summaryGroupCard(title,items) {
   return `<section class="summary-group-card"><header>${esc(title)}</header><div>${items.map(([name,count]) => `<button data-home-filter="${esc(name)}"><span>${esc(name)}</span><strong>${Number(count).toLocaleString()}</strong></button>`).join("")}</div></section>`;
 }
 
-function clearHomeSearch() { state.homeFilter=""; $("dashboardSearch").value=""; updateHomeSearch(); $("dashboardSearch").focus(); }
+function clearHomeSearch() { state.homeFilter=""; state.homeQuery=""; state.homeMatches=[]; state.homeVisible=HOME_PAGE_SIZE; $("dashboardSearch").value=""; updateHomeSearch(true); $("dashboardSearch").focus(); }
 
-function updateHomeSearch() {
-  const raw = $("dashboardSearch")?.value || "";
-  const terms = key(raw).split(" ").filter(Boolean);
-  const resultSection = $("homeSearchResults"), overview = $("dashboardOverview");
-  if (!terms.length) { resultSection.hidden = true; overview.hidden = false; return; }
-  const results = state.homeFilter==="__all__" ? state.sites : state.sites.filter((site) => terms.every((term) => site.search.includes(term)));
-  overview.hidden = true; resultSection.hidden = false;
-  $("homeSearchMeta").innerHTML = `<strong>${results.length.toLocaleString()}</strong> matching site${results.length===1?"":"s"}`;
-  $("homeSiteList").innerHTML = results.length ? results.map(siteRowMarkup).join("") : emptyMarkup("No site found","Check the Site ID, FME or site type and try again.");
+function bindHomeCards() {
   $("homeSiteList").querySelectorAll("[data-reason-site]").forEach((button) => button.addEventListener("click",() => openSiteDetail(button.dataset.reasonSite)));
   $("homeSiteList").querySelectorAll("[data-site-card]").forEach((card) => {
     card.addEventListener("click",(event) => { if (!event.target.closest("a,button")) openSiteDetail(card.dataset.siteCard); });
     card.addEventListener("keydown",(event) => { if (event.target===card && (event.key==="Enter" || event.key===" ")) { event.preventDefault(); openSiteDetail(card.dataset.siteCard); } });
   });
+}
+
+function updateHomeSearch(recalculate = false) {
+  const raw = $("dashboardSearch")?.value || "";
+  const terms = key(raw).split(" ").filter(Boolean);
+  const resultSection = $("homeSearchResults"), overview = $("dashboardOverview");
+  if (!terms.length) { resultSection.hidden = true; overview.hidden = false; return; }
+  if (recalculate || !state.homeMatches.length) {
+    const query = key(raw);
+    const results = state.homeFilter==="__all__" ? [...state.sites] : state.sites.filter((site) => terms.every((term) => site.search.includes(term)));
+    if (state.homeFilter!=="__all__") results.sort((a,b) => {
+      const aId=key(a.siteId), bId=key(b.siteId);
+      return Number(bId===query)-Number(aId===query) || Number(bId.startsWith(query))-Number(aId.startsWith(query));
+    });
+    state.homeMatches=results;
+  }
+  const results=state.homeMatches;
+  const visibleResults=results.slice(0,state.homeVisible);
+  overview.hidden = true; resultSection.hidden = false;
+  $("homeSearchMeta").innerHTML = `<strong>${results.length.toLocaleString()}</strong> matching site${results.length===1?"":"s"}${results.length>visibleResults.length?` · showing ${visibleResults.length}`:""}`;
+  $("homeSiteList").innerHTML = results.length ? visibleResults.map(siteRowMarkup).join("") : emptyMarkup("No site found","Check the Site ID, FME or site type and try again.");
+  bindHomeCards();
+  $("homeLoadMore").innerHTML = results.length>visibleResults.length ? `<button class="button" id="loadMoreSites">Show ${Math.min(HOME_PAGE_SIZE,results.length-visibleResults.length)} more sites</button>` : "";
+  $("loadMoreSites")?.addEventListener("click",()=>{state.homeVisible+=HOME_PAGE_SIZE;updateHomeSearch(false);});
 }
 
 function emptyMarkup(title,text) { return `<div class="empty-state">${ICONS.search}<h3>${esc(title)}</h3><p>${esc(text)}</p></div>`; }
@@ -617,6 +657,10 @@ function initGlobalEvents() {
 }
 
 async function init() {
-  renderNavigation(); initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard"); await loadData();
+  renderNavigation(); initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard");
+  if (restoreSheetCache()) {
+    updateSyncState(); renderCurrentView(); $("loadingScreen").classList.add("hidden");
+    loadData({silent:true,background:true});
+  } else await loadData();
 }
 init();
