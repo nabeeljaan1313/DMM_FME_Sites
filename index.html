@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#4f008c">
+  <meta name="description" content="Dammam field operations workspace for site intelligence, routing and maintenance planning.">
+  <title>DMM Field Operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%234f008c'/%3E%3Cpath d='M18 18h15c10 0 16 5 16 14s-6 14-16 14H18V18Zm11 9v10h5c3 0 5-2 5-5s-2-5-5-5h-5Z' fill='white'/%3E%3C/svg%3E">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <a class="brand" href="#dashboard" aria-label="DMM Field Operations home">
+        <span class="brand-mark">DM</span>
+        <span><strong>DMM</strong><small>Field Operations</small></span>
+      </a>
+      <nav class="side-nav" id="sideNav"></nav>
+      <div class="side-status">
+        <span class="status-dot"></span>
+        <div><strong>Live workspace</strong><small id="sideSync">Connecting to Sheets</small></div>
+      </div>
+      <div class="side-credit">STC &amp; Huawei field operations</div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow" id="pageEyebrow">Operations overview</p>
+          <h1 id="pageTitle">Dashboard</h1>
+        </div>
+      </header>
+
+      <section class="view" id="view-dashboard" data-view="dashboard"></section>
+      <section class="view" id="view-nearby" data-view="nearby" hidden></section>
+      <section class="view" id="view-planner" data-view="planner" hidden></section>
+      <section class="view" id="view-admin" data-view="admin" hidden></section>
+
+      <footer class="app-footer">
+        <div><strong>Built by Nabeel Jaan</strong><span>Dammam Field Operations</span></div>
+        <div class="footer-links">
+          <a href="https://wa.me/966508130494" target="_blank" rel="noopener">WhatsApp</a>
+          <a href="mailto:nabeeljaan165@gmail.com">Email</a>
+        </div>
+      </footer>
+    </main>
+
+    <nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation"></nav>
+  </div>
+
+  <div class="loading-screen" id="loadingScreen">
+    <div class="loading-brand">DM</div>
+    <div class="loading-copy"><strong>Preparing your workspace</strong><span id="loadingMessage">Connecting to live site data…</span></div>
+    <div class="loading-line"><i id="loadingProgress"></i></div>
+  </div>
+
+  <div class="command-backdrop" id="searchBackdrop" hidden>
+    <section class="command-panel" role="dialog" aria-modal="true" aria-label="Search all sites">
+      <div class="command-input-wrap">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4 4"></path></svg>
+        <input id="globalSearchInput" type="search" autocomplete="off" placeholder="Search Site ID, FME, power owner…">
+        <button id="closeSearchBtn" aria-label="Close search">Esc</button>
+      </div>
+      <div class="command-results" id="globalSearchResults"></div>
+    </section>
+  </div>
+
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+  <aside class="detail-drawer" id="detailDrawer" aria-hidden="true"></aside>
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <div class="contact-dock" aria-label="Contact Nabeel Jaan">
+    <a class="contact-button whatsapp" href="https://wa.me/966508130494" target="_blank" rel="noopener" aria-label="WhatsApp Nabeel Jaan">WA</a>
+    <a class="contact-button email" href="mailto:nabeeljaan165@gmail.com" aria-label="Email Nabeel Jaan">@</a>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="assets/config.js"></script>
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>

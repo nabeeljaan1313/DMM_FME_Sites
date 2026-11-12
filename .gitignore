@@ -1,0 +1,14 @@
+# Local preview and browser QA artifacts
+.qa-*/
+qa-*.png
+qa-*.mjs
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Local environment files
+.env
+.env.*
+!.env.example
