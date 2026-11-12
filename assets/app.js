@@ -21,6 +21,7 @@ const ICONS = {
   close:'<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',
   alert:'<svg viewBox="0 0 24 24"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5M12 17.5v.1"/></svg>',
   locate:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
+  fullscreen:'<svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>',
   route:'<svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h2a4 4 0 0 0 4-4v-4a4 4 0 0 1 4-4"/></svg>',
   copy:'<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/></svg>',
   refresh:'<svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.7-2L20 9M4 15l2.2 2a7 7 0 0 0 11.7-2"/></svg>',
@@ -410,7 +411,7 @@ function renderNearby() {
       <button class="button primary" id="nearbySearch">${ICONS.search} Find nearby sites</button>
       <div id="nearbySummary">${emptyMarkup("Choose a reference point","Enter a Site ID, paste coordinates, or use your phone location.")}</div>
     </div></section>
-    <section class="panel map-panel"><div class="map-toolbar"><div><strong>Radius map</strong><span id="nearbyMapMeta">Waiting for a location</span></div><button class="button ghost" id="copyNearby" disabled>${ICONS.copy} Copy list</button></div><div class="map-canvas" id="nearbyMap"><div class="map-placeholder"><div>${ICONS.locate}<strong>Set a search center</strong><span>Your radius and nearby sites will appear here.</span></div></div></div></section></div>
+    <section class="panel map-panel" id="nearbyMapShell"><div class="map-toolbar"><div><strong>Radius map</strong><span id="nearbyMapMeta">Waiting for a location</span></div><div class="map-toolbar-actions"><button class="button ghost fullscreen-button" data-fullscreen-map="nearbyMapShell" data-map-kind="nearby" title="Open map fullscreen" aria-label="Open nearby map fullscreen">${ICONS.fullscreen}</button><button class="button ghost" id="copyNearby" disabled>${ICONS.copy} Copy list</button></div></div><div class="map-canvas" id="nearbyMap"><div class="map-placeholder"><div>${ICONS.locate}<strong>Set a search center</strong><span>Your radius and nearby sites will appear here.</span></div></div></div></section></div>
     <div class="map-results" id="nearbyResults"></div>`;
   view.querySelectorAll("[data-radius]").forEach((button) => button.addEventListener("click", () => { view.querySelectorAll("[data-radius]").forEach((b) => b.classList.remove("active")); button.classList.add("active"); }));
   $("nearbySearch").addEventListener("click", runNearbySearch);
@@ -526,7 +527,7 @@ function renderPlanner() {
   if (state.plannerMap) { state.plannerMap.remove(); state.plannerMap = null; }
   view.innerHTML = `<div class="section-intro"><div><h2>PM route planner</h2><p>Paste your monthly list and turn it into clear, map-first daily routes.</p></div></div>
     <div class="planner-layout"><section class="panel"><div class="panel-body control-stack"><div class="field-group"><label>PM site list <span class="field-hint">IDs only or Excel column</span></label><textarea class="textarea-field paste-box" id="plannerInput" placeholder="Option 1 — IDs only:\nPKU006\nPKU012\nZND058\n\nOption 2 — paste a Site ID column with its header"></textarea></div><div class="input-help"><strong>Both formats work</strong><span>Paste only Site IDs, or include a Site ID / Site # column heading.</span></div><div class="field-group"><label>Sites per day</label><select class="select-field" id="sitesPerDay"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div><button class="button primary" id="buildPlan">${ICONS.route} Build optimized plan</button><button class="button ghost" id="clearPlan">Clear saved plan</button><div id="plannerNotice"></div></div></section>
-    <section class="panel map-panel"><div class="map-toolbar"><div><strong>Route visibility map</strong><span id="plannerMapMeta">Paste sites to create the route</span></div><div class="planner-map-actions"><button class="button location-button" id="plannerLocation">${ICONS.locate} My location</button><button class="button ghost" id="copyFullPlan" disabled>${ICONS.copy} Copy plan</button></div></div><div class="map-canvas planner-map" id="plannerMap"><div class="map-placeholder"><div>${ICONS.route}<strong>Your field route will appear here</strong><span>Build a plan, then use My location to see the nearest PM site.</span></div></div></div></section></div>
+    <section class="panel map-panel" id="plannerMapShell"><div class="map-toolbar"><div><strong>Route visibility map</strong><span id="plannerMapMeta">Paste sites to create the route</span></div><div class="planner-map-actions"><button class="button location-button" id="plannerLocation">${ICONS.locate} My location</button><button class="button ghost fullscreen-button" data-fullscreen-map="plannerMapShell" data-map-kind="planner" title="Open map fullscreen" aria-label="Open planner map fullscreen">${ICONS.fullscreen}</button><button class="button ghost" id="copyFullPlan" disabled>${ICONS.copy} Copy plan</button></div></div><div class="map-canvas planner-map" id="plannerMap"><div class="map-placeholder"><div>${ICONS.route}<strong>Your field route will appear here</strong><span>Build a plan, then use My location to see the nearest PM site.</span></div></div></div></section></div>
     <div id="plannerStats" style="margin-top:14px"></div><div class="day-list" id="plannerDays"></div>`;
   const saved = localStorage.getItem("dmm_planner_input"); if (saved) $("plannerInput").value = saved;
   $("buildPlan").addEventListener("click", buildPlan);
@@ -650,6 +651,35 @@ function renderRestrictionForm(site,restriction) {
 }
 function handleAdminError(error) { if(/token|session|unauthorized/i.test(error.message)){state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();}toast(error.message,"error"); }
 
+function refreshVisibleMaps(mapKind = "") {
+  const maps = mapKind === "nearby" ? [state.nearbyMap] : mapKind === "planner" ? [state.plannerMap] : [state.nearbyMap,state.plannerMap];
+  setTimeout(() => maps.forEach((map) => map?.invalidateSize()),160);
+}
+
+async function toggleMapFullscreen(button) {
+  const shell = $(button.dataset.fullscreenMap);
+  if (!shell) return;
+  try {
+    if (document.fullscreenElement === shell) await document.exitFullscreen();
+    else if (shell.requestFullscreen) await shell.requestFullscreen();
+    else shell.classList.toggle("map-expanded");
+  } catch {
+    shell.classList.toggle("map-expanded");
+  }
+  syncMapFullscreenControls();
+}
+
+function syncMapFullscreenControls() {
+  document.querySelectorAll("[data-fullscreen-map]").forEach((button) => {
+    const shell=$(button.dataset.fullscreenMap);
+    const expanded=document.fullscreenElement===shell || shell?.classList.contains("map-expanded");
+    button.classList.toggle("active",expanded);
+    button.title=expanded?"Exit fullscreen":"Open map fullscreen";
+    button.setAttribute("aria-label",expanded?"Exit map fullscreen":"Open map fullscreen");
+  });
+  refreshVisibleMaps();
+}
+
 function initGlobalEvents() {
   $("globalSearchBtn")?.addEventListener("click",()=>openGlobalSearch());
   $("closeSearchBtn").addEventListener("click",closeGlobalSearch);
@@ -657,6 +687,8 @@ function initGlobalEvents() {
   $("globalSearchInput").addEventListener("input",debounce((event)=>updateGlobalResults(event.target.value),80));
   $("drawerBackdrop").addEventListener("click",closeDrawer);
   $("refreshBtn")?.addEventListener("click",()=>loadData({silent:true}));
+  document.addEventListener("click",(event)=>{const button=event.target.closest("[data-fullscreen-map]");if(button)toggleMapFullscreen(button);});
+  document.addEventListener("fullscreenchange",syncMapFullscreenControls);
   document.addEventListener("keydown",(event)=>{if(event.key==="Escape"){if(!$("searchBackdrop").hidden)closeGlobalSearch();else closeDrawer();}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();openGlobalSearch();}});
   window.addEventListener("hashchange",()=>setRoute(location.hash.slice(1)));
 }
