@@ -252,11 +252,8 @@ function displayFme(site) { return site.isNewInstall ? "New site · FTK (unassig
 
 function siteRowMarkup(site) {
   return `<article class="site-result-card" data-site-card="${esc(site.siteId)}" tabindex="0" role="button" aria-label="View details for ${esc(site.siteId)}">
-    <header class="site-card-head"><strong class="site-id">${esc(site.siteId)}</strong><div class="site-card-flags">${site.connectivity?`<span class="site-chip connectivity">${esc(site.connectivity)}</span>`:""}${site.siteType?`<span class="site-chip type">${esc(site.siteType)}</span>`:""}</div></header>
-    ${site.restriction ? `<button class="badge restricted no-photo-button" data-reason-site="${esc(site.siteId)}" title="View no-photo reason"><span class="dot"></span>No photo</button>` : ""}
-    <div class="site-card-fme"><span>FME</span><strong>${esc(displayFme(site))}</strong></div>
-    <div class="site-card-meta"><span>Power owner <strong>${esc(site.powerOwner || "Not specified")}</strong></span></div>
-    <footer class="site-card-actions">${site.hasCoords ? `<a class="button primary map-action" href="${mapsUrl(site)}" target="_blank" rel="noopener" aria-label="Open ${esc(site.siteId)} in Google Maps">${ICONS.map}<span>Open Map</span></a>` : '<span class="badge">Coordinates unavailable</span>'}</footer>
+    <header class="site-card-head"><div class="site-card-identity"><strong class="site-id">${esc(site.siteId)}</strong><div class="site-card-fme"><span>FME</span><strong>${esc(displayFme(site))}</strong></div></div><div class="site-card-flags">${site.connectivity?`<span class="site-chip connectivity">${esc(site.connectivity)}</span>`:""}${site.siteType?`<span class="site-chip type">${esc(site.siteType)}</span>`:""}${site.restriction ? `<button class="badge restricted no-photo-button" data-reason-site="${esc(site.siteId)}" title="View no-photo reason"><span class="dot"></span>No photo</button>` : ""}</div></header>
+    <footer class="site-card-bottom"><div class="site-card-meta"><span>Power owner <strong>${esc(site.powerOwner || "Not specified")}</strong></span></div><div class="site-card-actions">${site.hasCoords ? `<a class="button primary map-action" href="${mapsUrl(site)}" target="_blank" rel="noopener" aria-label="Open ${esc(site.siteId)} in Google Maps">${ICONS.map}<span>Map</span></a>` : '<span class="badge">No coordinates</span>'}</div></footer>
   </article>`;
 }
 
@@ -335,6 +332,14 @@ function bindHomeCards() {
   });
 }
 
+function sitesForHomeFilter(filter) {
+  if (filter === "__all__") return [...state.sites];
+  const filterKey = key(filter);
+  if (filterKey === "ftk") return state.sites.filter((site) => site.isNewInstall);
+  if (filterKey === "unassigned") return state.sites.filter((site) => !site.owner && !site.isNewInstall);
+  return state.sites.filter((site) => key(site.owner) === filterKey && !site.isNewInstall);
+}
+
 function updateHomeSearch(recalculate = false) {
   const raw = $("dashboardSearch")?.value || "";
   const terms = key(raw).split(" ").filter(Boolean);
@@ -342,8 +347,8 @@ function updateHomeSearch(recalculate = false) {
   if (!terms.length) { resultSection.hidden = true; overview.hidden = false; return; }
   if (recalculate || !state.homeMatches.length) {
     const query = key(raw);
-    const results = state.homeFilter==="__all__" ? [...state.sites] : state.sites.filter((site) => terms.every((term) => site.search.includes(term)));
-    if (state.homeFilter!=="__all__") results.sort((a,b) => {
+    const results = state.homeFilter ? sitesForHomeFilter(state.homeFilter) : state.sites.filter((site) => terms.every((term) => site.search.includes(term)));
+    if (!state.homeFilter) results.sort((a,b) => {
       const aId=key(a.siteId), bId=key(b.siteId);
       return Number(bId===query)-Number(aId===query) || Number(bId.startsWith(query))-Number(aId.startsWith(query));
     });
