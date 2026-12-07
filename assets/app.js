@@ -316,7 +316,7 @@ function renderDashboard() {
   const fmes = fmeCounts();
   const ftkSites = state.sites.filter((site) => site.isNewInstall).length;
   const unassigned = state.sites.filter((site) => !site.owner && !site.isNewInstall).length;
-  view.innerHTML = `<section class="home-search-hero"><div class="home-search-title"><span>STC · HUAWEI FIELD OPERATIONS</span><h2>Find any DMM site</h2><p>${state.sites.length.toLocaleString()} sites ready</p></div><div class="hero-search"><div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" placeholder="Search Site ID, FME or site type" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div></div></section>
+  view.innerHTML = `<section class="home-search-hero"><div class="home-search-title"><h2>Find a site</h2></div><div class="hero-search"><div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" aria-label="Search by Site ID, FME or site type" placeholder="Site ID, FME or site type" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div></div></section>
     <section class="home-search-results" id="homeSearchResults" hidden><div class="result-meta"><span id="homeSearchMeta"></span><button class="clear-search" id="clearHomeSearch">Clear results</button></div><div class="site-list home-site-grid" id="homeSiteList"></div><div class="load-more" id="homeLoadMore"></div></section>
     <div id="dashboardOverview" class="home-filter-grid">
       <button class="summary-total-card" data-home-filter="__all__"><span>Total sites</span><strong>${state.sites.length.toLocaleString()}</strong><small>View live directory</small></button>

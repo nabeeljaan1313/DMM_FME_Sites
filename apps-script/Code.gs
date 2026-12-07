@@ -206,13 +206,14 @@ function readPmrMonth_(month) {
   var name = pmrTabName_(month);
   var workbook = pmrWorkbook_();
   var assignments = readPmrTab_(workbook.getSheetByName(name), PMR_ASSIGNMENT_COLUMNS);
-  var changeSheet = workbook.getSheetByName(changePmrTabName_(month));
+  var approvals = readPmrTab_(workbook.getSheetByName(changePmrTabName_(month)), PMR_CHANGE_COLUMNS);
   var activeMonth = Utilities.formatDate(new Date(), "Asia/Riyadh", "yyyy-MM");
-  var changes = month === activeMonth ? readPmrTab_(changeSheet, PMR_CHANGE_COLUMNS).rows : [];
+  var changes = month === activeMonth ? approvals.rows : [];
   return {
     version: assignments.version,
     assignmentSchema: 2,
-    changeVersion: pmrVersion_(changeSheet),
+    changeVersion: approvals.version,
+    approvedTcnSites: Array.from(new Set(approvals.rows.map(function(row) { return String(row[0]); }))),
     assignments: assignments.rows.map(function(row) {
       return {
         siteId: String(row[0]), fme: String(row[1]), category: row[2],

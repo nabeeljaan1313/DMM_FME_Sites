@@ -8,10 +8,10 @@ const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 function localProgress(month, fme) {
   const key = `${PROGRESS_KEY}:${month}:${fme}`;
   try {
-    const {added, completion} = JSON.parse(localStorage.getItem(key) || "{}");
-    return {key, added:added || [], completion:completion || {}};
+    const {added, completion, deleted} = JSON.parse(localStorage.getItem(key) || "{}");
+    return {key, added:added || [], completion:completion || {}, deleted:new Set(deleted || [])};
   } catch {
-    return {key, added:[], completion:{}};
+    return {key, added:[], completion:{}, deleted:new Set()};
   }
 }
 
@@ -20,7 +20,8 @@ function assignmentsFor(data, fme, progress) {
   for (const row of progress.added) {
     if (!rows.has(row.siteId)) rows.set(row.siteId, row);
   }
-  return [...rows.values()].map((row) => ({...row, complete:progress.completion[row.siteId] ?? row.complete}));
+  return [...rows.values()].filter((row) => !progress.deleted.has(row.siteId))
+    .map((row) => ({...row, complete:progress.completion[row.siteId] ?? row.complete}));
 }
 
 function optionList(options, selected) {
@@ -38,12 +39,17 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
   let fme = "";
   let category = "";
   let perDay = 3;
+  let activeTab = "remaining";
+  let queue;
+  let pendingDelete;
 
   function stop() {
     request?.abort();
     clearInterval(ticker);
     root = undefined;
     list = undefined;
+    queue = undefined;
+    pendingDelete = undefined;
   }
 
   function mount(container, siteList) {
@@ -54,10 +60,10 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     if (month === currentMonth) month = active;
     currentMonth = active;
     root.innerHTML = `
-      <div class="pmr-control-grid">
+      <div class="pmr-control-grid pmr-filter-fields">
         <label class="field-group">Month <select class="select-field" name="month"></select></label>
         <label class="field-group">FME <select class="select-field" name="fme" disabled></select></label>
-        <button type="button" class="button" data-pmr-refresh>${icons.refresh} Refresh</button>
+        <button type="button" class="button" data-pmr-refresh aria-label="Refresh monthly assignments" title="Refresh monthly assignments">${icons.refresh} <span>Refresh</span></button>
       </div>
       <p class="pmr-status" role="status"></p>
       <div class="pmr-assignment-tools" hidden>
@@ -67,20 +73,35 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
           </select></label>
           <label class="field-group">Sites per day <select class="select-field" name="perDay">${optionList([2,3,4,5].map((n) => [n,n]), perDay)}</select></label>
         </div>
-        <form class="pmr-add-form">
-          <label class="field-group">Site ID <input class="text-field" name="site" placeholder="e.g. PKU006" required maxlength="40" autocomplete="off" autocapitalize="characters"></label>
-          <label class="field-group">Site category <select class="select-field" name="addCategory">${optionList(Object.entries(PMR_CATEGORIES), "mdu")}</select></label>
-          <button type="submit" class="button primary">Add site</button>
+        <details class="pmr-add-toggle">
+          <summary>Add a site</summary>
+          <form class="pmr-add-form">
+            <label class="field-group">Site ID <input class="text-field" name="site" required maxlength="100" autocomplete="off" autocapitalize="characters"></label>
+            <label class="field-group">Category <select class="select-field" name="addCategory">${optionList(Object.entries(PMR_CATEGORIES), "mdu")}</select></label>
+            <button type="submit" class="button primary">Add site</button>
+          </form>
+        </details>
+        <p class="pmr-device-note">Your changes to this plan are saved on this device.</p>
+      </div>
+      <dialog class="directory-dialog pmr-delete-dialog" aria-labelledby="pmrDeleteTitle">
+        <form method="dialog">
+          <h3 id="pmrDeleteTitle">Delete <span data-pmr-delete-id></span>?</h3>
+          <p>This removes the site from your plan for this month on this device.</p>
+          <div class="directory-actions">
+            <button type="submit" class="button" value="cancel" autofocus>Cancel</button>
+            <button type="submit" class="button danger" value="delete">Delete site</button>
+          </div>
         </form>
-        <p class="pmr-device-note">Added and completed sites are saved in this browser.</p>
-      </div>`;
+      </dialog>`;
 
     field("month").addEventListener("change", (event) => {
       month = event.target.value;
+      activeTab = "remaining";
       load();
     });
     field("fme").addEventListener("change", (event) => {
       fme = event.target.value;
+      activeTab = "remaining";
       paint();
     });
     field("category").addEventListener("change", (event) => {
@@ -92,11 +113,22 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
       paint();
     });
     root.querySelector("[data-pmr-refresh]").addEventListener("click", load);
-    root.querySelector("form").addEventListener("submit", addSite);
+    root.querySelector(".pmr-add-form").addEventListener("submit", addSite);
+    const dialog = root.querySelector("dialog");
+    dialog.addEventListener("close", () => {
+      if (dialog.returnValue === "delete" && pendingDelete) deleteSite(pendingDelete);
+      pendingDelete = undefined;
+    });
     list.addEventListener("click", handleListAction);
-    list.addEventListener("toggle", (event) => {
-      if (event.target.matches(".pmr-completed")) completedOpen = event.target.open;
-    }, true);
+    list.addEventListener("keydown", (event) => {
+      if (!event.target.matches("[data-pmr-tab]")) return;
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const next = event.key === "Home" ? "remaining" : event.key === "End" ? "completed" :
+          activeTab === "remaining" ? "completed" : "remaining";
+        selectTab(next);
+      }
+    });
 
     load();
     ticker = setInterval(() => {
@@ -115,7 +147,6 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     }, 30000);
   }
 
-  let completedOpen = false;
   function field(name) {
     return root.querySelector(`[name="${name}"]`);
   }
@@ -170,6 +201,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     list.hidden = !hasFme;
 
     if (!hasFme) {
+      queue = undefined;
       list.replaceChildren();
       renderPlan([], perDay, "monthly");
       if (data) status(names.size ? "Select your name to see your assigned sites." : "No PMR assignments have been published for this month.");
@@ -178,29 +210,66 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
 
     const progress = localProgress(month, fme);
     const rows = assignmentsFor(data, fme, progress);
-    const pending = rows.filter((row) => !row.complete);
+    status("");
     const visible = (row) => !category || pmrCategoriesFor(row).includes(category);
-    const pendingVisible = pending.filter(visible);
-    const complete = rows.filter((row) => row.complete && visible(row));
-    status(`${pending.length} remaining · ${rows.length - pending.length} completed`);
+    const shown = rows.filter(visible);
+    const activeMonth = month === currentPmrMonth();
     const changesBySite = new Map();
-    if (month === currentPmrMonth()) {
+    if (activeMonth) {
       for (const change of data.changes || []) {
-        const stack = changesBySite.get(change.siteId) ?? [];
+        const id = pmrSiteId(change.siteId);
+        const stack = changesBySite.get(id) ?? [];
         stack.push(change);
-        changesBySite.set(change.siteId, stack);
+        changesBySite.set(id, stack);
       }
     }
-    list.innerHTML = `
-      <div class="pmr-list-heading"><h3>Remaining sites</h3><span>${pendingVisible.length}</span></div>
-      ${pendingVisible.length ? `<ul class="pmr-sites">${pendingVisible.map((row) => siteRow(row, changesBySite.get(row.siteId))).join("")}</ul>`
-        : '<p class="pmr-empty">No remaining sites in this view.</p>'}
-      ${complete.length ? `<details class="pmr-completed"${completedOpen ? " open" : ""}><summary>Completed sites (${complete.length})</summary>
-        <ul class="pmr-sites">${complete.map((row) => siteRow(row, changesBySite.get(row.siteId))).join("")}</ul></details>` : ""}`;
-    renderPlan(pendingVisible.map((row) => ({...row, category:category || pmrCategoriesFor(row)[0], woType:pmrTypeLabel(row)})), perDay, "monthly");
+
+    const approvedSites = Array.isArray(data.approvedTcnSites)
+      ? new Set(data.approvedTcnSites.map(pmrSiteId))
+      : activeMonth ? new Set(changesBySite.keys()) : null;
+    const withoutTcn = approvedSites ? rows.filter((row) => !approvedSites.has(row.siteId)).length : null;
+    queue = {
+      remaining:shown.filter((row) => !row.complete),
+      completed:shown.filter((row) => row.complete),
+      total:rows.length,
+      withoutTcn,
+      approvedSites,
+      changesBySite
+    };
+    paintQueue();
+    renderPlan(queue.remaining.map((row) => ({...row, category:category || pmrCategoriesFor(row)[0], woType:pmrTypeLabel(row)})), perDay, "monthly");
   }
 
-  function siteRow(row, changes = []) {
+  function paintQueue() {
+    if (!queue) return;
+    const {remaining, completed, total, withoutTcn, approvedSites, changesBySite} = queue;
+    const tabs = [["remaining", "Remaining PMR", remaining], ["completed", "Completed PMR", completed]];
+    list.innerHTML = `
+      <div class="pmr-queue-header">
+        <h3>Monthly assignments</h3>
+        <p class="pmr-tcn-summary${withoutTcn ? " pmr-tcn-missing" : ""}" role="status">${withoutTcn === null
+          ? "TCN coverage unavailable for this month"
+          : `<strong>${withoutTcn} of ${total}</strong> sites without an approved TCN`}</p>
+      </div>
+      <div class="pmr-queue-tabs" role="tablist" aria-label="PMR status">
+        ${tabs.map(([name, label, rows]) => `<button type="button" role="tab" id="pmr-tab-${name}" data-pmr-tab="${name}"
+          aria-controls="pmr-panel-${name}" aria-selected="${activeTab === name}" tabindex="${activeTab === name ? 0 : -1}">
+          <span>${label}</span><strong>${rows.length}</strong></button>`).join("")}
+      </div>
+      ${tabs.map(([name, label, rows]) => `<div role="tabpanel" id="pmr-panel-${name}" aria-labelledby="pmr-tab-${name}"${activeTab === name ? "" : " hidden"}>
+        ${activeTab === name && rows.length ? `<ul class="pmr-sites">${rows.map((row) =>
+          siteRow(row, changesBySite.get(row.siteId), approvedSites && !approvedSites.has(row.siteId))).join("")}</ul>`
+          : `<p class="pmr-empty">No ${name} sites in this view.</p>`}
+      </div>`).join("")}`;
+  }
+
+  function selectTab(next) {
+    activeTab = next;
+    paintQueue();
+    list.querySelector(`[data-pmr-tab="${activeTab}"]`)?.focus({preventScroll:true});
+  }
+
+  function siteRow(row, changes = [], missingTcn) {
     const id = esc(row.siteId);
     const restriction = restrictionFor(row.siteId);
     const site = siteById(row.siteId);
@@ -211,25 +280,28 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
           ${restriction ? '<span class="pmr-tag pmr-no-photo">No photography</span>' : ""}
           ${site?.hasCoords ? "" : '<span class="pmr-tag">No coordinates</span>'}
         </div></div>
-        <button type="button" class="button" data-progress="${id}" data-complete="${!row.complete}" aria-label="${row.complete ? "Restore" : "Complete"} ${id}">${row.complete ? "Restore" : "Complete"}</button>
+        <div class="pmr-site-actions">
+          <button type="button" class="button" data-progress="${id}" data-complete="${!row.complete}" aria-label="${row.complete ? "Restore" : "Complete"} ${id}">${row.complete ? "Restore" : "Complete"}</button>
+          ${row.complete ? `<button type="button" class="button danger" data-pmr-delete="${id}" aria-label="Delete ${id}">Delete</button>` : ""}
+        </div>
       </div>
       ${restriction?.reason ? `<p class="pmr-restriction">${esc(restriction.reason)}</p>` : ""}
-      ${changes.map(changeRow).join("") || (month === currentPmrMonth() ? '<p class="pmr-no-change">No approved Change ID</p>' : "")}
+      ${changes.map(changeRow).join("") || (missingTcn ? '<p class="pmr-no-change">No approved TCN</p>' : "")}
     </li>`;
   }
 
   function changeRow(change) {
     const {status, range} = changeValidity(change);
     return `<div class="pmr-change">
-      <div><span class="pmr-change-label">Change ID</span><strong>${esc(change.changeId)}</strong></div>
-      <button type="button" class="button" data-copy-change="${esc(change.changeId)}">Copy ID</button>
+      <div><span class="pmr-change-label">TCN</span><strong>${esc(change.changeId)}</strong></div>
+      <button type="button" class="button" data-copy-change="${esc(change.changeId)}">Copy TCN</button>
       <p><span data-validity="${status}" data-change-start="${Number(change.start)}" data-change-end="${Number(change.end)}">${status}</span> ${esc(range)}</p>
     </div>`;
   }
 
   function saveProgress(progress) {
     try {
-      localStorage.setItem(progress.key, JSON.stringify({added:progress.added, completion:progress.completion}));
+      localStorage.setItem(progress.key, JSON.stringify({added:progress.added, completion:progress.completion, deleted:[...progress.deleted]}));
       return true;
     } catch {
       toast("This browser could not save PMR progress.", "error");
@@ -251,9 +323,14 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
       toast("This site is already assigned. Check Completed sites if needed.", "error");
       return;
     }
-    progress.added.push({siteId, category:field("addCategory").value, complete:false});
+    progress.deleted.delete(siteId);
+    progress.completion[siteId] = false;
+    if (!data.assignments.some((row) => row.siteId === siteId && fmeKey(row.fme) === fme)) {
+      progress.added.push({siteId, category:field("addCategory").value, complete:false});
+    }
     if (!saveProgress(progress)) return;
     input.value = "";
+    activeTab = "remaining";
     category = "";
     field("category").value = "";
     paint();
@@ -263,8 +340,14 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
   function handleListAction(event) {
     const button = event.target.closest("button");
     if (!button) return;
-    if (button.dataset.copyChange) {
-      copyText(button.dataset.copyChange, "Change ID copied");
+    if (button.dataset.pmrTab) return selectTab(button.dataset.pmrTab);
+    if (button.dataset.copyChange) return copyText(button.dataset.copyChange, "TCN copied");
+    if (button.dataset.pmrDelete) {
+      pendingDelete = {siteId:button.dataset.pmrDelete, month, fme};
+      const dialog = root.querySelector("dialog");
+      dialog.returnValue = "";
+      dialog.querySelector("[data-pmr-delete-id]").textContent = pendingDelete.siteId;
+      dialog.showModal();
       return;
     }
     const siteId = button.dataset.progress;
@@ -273,10 +356,21 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     const complete = button.dataset.complete === "true";
     progress.completion[siteId] = complete;
     if (!saveProgress(progress)) return;
-    if (complete) completedOpen = true;
     paint();
-    list.querySelector(`[data-progress="${CSS.escape(siteId)}"]`)?.focus({preventScroll:true});
+    list.querySelector(`[data-pmr-tab="${activeTab}"]`)?.focus({preventScroll:true});
     toast(`${siteId} ${complete ? "completed" : "restored"}`);
+  }
+
+  function deleteSite(target) {
+    if (target.month !== month || target.fme !== fme || !queue?.completed.some((row) => row.siteId === target.siteId)) return;
+    const progress = localProgress(month, fme);
+    progress.deleted.add(target.siteId);
+    progress.added = progress.added.filter((row) => row.siteId !== target.siteId);
+    delete progress.completion[target.siteId];
+    if (!saveProgress(progress)) return;
+    paint();
+    list.querySelector('[data-pmr-tab="completed"]')?.focus({preventScroll:true});
+    toast(`${target.siteId} removed from your plan`);
   }
 
   return {mount, stop, refreshSites:() => { if (root && data) paint(); }};

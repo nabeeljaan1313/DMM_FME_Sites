@@ -48,7 +48,7 @@ function optimizeRoute(points, haversine) {
 }
 
 const PASTE_KEY = "dmm_planner_input";
-const MAP_MARKS = Object.freeze({mdu:"M", wireless:"M", sceco:"SCECO", wifi:"Wi", other:"·"});
+const MAP_MARKS = Object.freeze({mdu:"M", wireless:"W", sceco:"SCECO", wifi:"Wi", other:"·"});
 const NO_PHOTO_MARK = '<i class="pmr-photo-mark" aria-hidden="true"></i>';
 const CATEGORY_LEGEND = Object.entries(PMR_CATEGORIES).map(([category, label]) =>
   `<span><i class="pmr-dot" data-marker="${category}">${MAP_MARKS[category] || ""}</i> ${label}</span>`
@@ -94,17 +94,16 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     stop();
     view.innerHTML = `
       <div class="pmr-heading">
-        <div><h2>Plan your PMR visits</h2><p>Find your assignments, work windows and daily routes.</p></div>
         <div class="pmr-modes" aria-label="Planner mode">
-          <button type="button" data-planner-mode="monthly" aria-pressed="${mode === "monthly"}">Monthly</button>
-          <button type="button" data-planner-mode="manual" aria-pressed="${mode === "manual"}">Paste site IDs</button>
+          <button type="button" data-planner-mode="monthly" aria-pressed="${mode === "monthly"}">Monthly plan</button>
+          <button type="button" data-planner-mode="manual" aria-pressed="${mode === "manual"}">Manual route</button>
         </div>
       </div>
       <div class="pmr-layout" data-mode="${mode}">
         <section class="panel pmr-panel" id="plannerControls" aria-label="Planner controls"></section>
         <section class="panel map-panel pmr-map-panel" id="plannerMapShell" aria-label="Assigned sites map">
           <div class="map-toolbar">
-            <div><strong>Sites map</strong><span id="plannerMapMeta">No sites mapped</span></div>
+            <div><strong>Site map</strong><span id="plannerMapMeta">No sites mapped</span></div>
             <div class="pmr-map-actions">
               <button type="button" class="button" id="plannerLocation">${icons.locate} My location</button>
               <button type="button" class="button fullscreen-button" data-fullscreen-map="plannerMapShell" data-map-kind="planner" aria-label="Open planner map fullscreen" title="Open map fullscreen">${icons.fullscreen}</button>

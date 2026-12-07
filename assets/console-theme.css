@@ -1,21 +1,21 @@
 :root {
-  --bg: #edf1f5;
-  --sidebar: #151e2d;
+  --bg: #f7f8fa;
+  --sidebar: #fff;
   --surface: #fff;
-  --surface-2: #f5f7fa;
-  --surface-3: #e9eef5;
-  --line: #cbd4e1;
-  --line-soft: #dce3ed;
-  --text: #151e2d;
-  --muted: #47576d;
-  --dim: #53657c;
-  --accent: #2146d0;
-  --accent-2: #1738b7;
-  --accent-soft: #e9efff;
-  --shadow: 0 2px 5px #1427460a;
-  --sidebar-w: 222px;
-  --topbar-h: 78px;
-  --radius: 12px;
+  --surface-2: #f7f8fa;
+  --surface-3: #eef1f5;
+  --line: #d6dde7;
+  --line-soft: #e3e7ee;
+  --text: #17202d;
+  --muted: #4f5c6e;
+  --dim: #5c6b80;
+  --accent: #2447b5;
+  --accent-2: #1c3897;
+  --accent-soft: #edf2ff;
+  --shadow: none;
+  --sidebar-w: 210px;
+  --topbar-h: 72px;
+  --radius: 10px;
   --font: "Instrument Sans", system-ui, sans-serif;
 }
 
@@ -25,53 +25,52 @@ body {
 
 .sidebar {
   background: var(--sidebar);
-  border-color: #26344a;
+  border-color: var(--line-soft);
   box-shadow: none;
-  color: #eef4ff;
+  color: var(--text);
 }
 
 .brand-mark,
 .loading-brand {
-  border: 1px solid #526afa;
-  border-radius: 9px;
-  background: #2146d0;
+  border: 1px solid #263243;
+  border-radius: 8px;
+  background: #263243;
   box-shadow: none;
 }
 
 .brand small,
 .side-status small,
 .side-credit {
-  color: #b5c3d8;
+  color: var(--muted);
 }
 
 .side-status {
-  background: #1a2638;
-  border-color: #2c3b53;
+  background: #f7f8fa;
+  border-color: var(--line-soft);
 }
 
 .side-status strong {
-  color: #f1f5fd;
+  color: var(--text);
 }
 
 .sidebar .nav-link {
-  color: #c7d2e5;
+  color: var(--muted);
   font-weight: 650;
 }
 
 .sidebar .nav-link:hover,
 .sidebar .nav-link.active {
-  background: #263958;
-  border-color: #344b73;
-  color: #fff;
+  background: var(--accent-soft);
+  border-color: #dbe4fb;
+  color: #203b94;
 }
 
 .sidebar .nav-link.active::before {
-  background: #a6baff;
+  background: var(--accent);
 }
-
 .topbar {
-  border-color: #d4deeb;
-  background: rgb(237 241 245 / 96%);
+  border-color: var(--line-soft);
+  background: rgb(247 248 250 / 96%);
 }
 
 .topbar::after {
@@ -92,9 +91,9 @@ body {
   position: relative;
   gap: clamp(14px, 3vw, 34px);
   padding: clamp(16px, 3vw, 32px);
-  border: 1px solid #283b57;
-  border-radius: 12px;
-  background: #1b2a40;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--surface);
   box-shadow: none;
 }
 
@@ -103,15 +102,15 @@ body {
 }
 
 .home-search-hero .home-search-title h2 {
-  color: #fff;
-  font-size: clamp(1.3rem, 3vw, 2.15rem);
+  color: var(--text);
+  font-size: clamp(1.28rem, 3vw, 1.85rem);
   line-height: 1.1;
   letter-spacing: -.035em;
 }
 
 .home-search-hero .home-search-title span,
 .home-search-hero .home-search-title p {
-  color: #c0d0e8;
+  color: var(--muted);
 }
 
 .home-search-hero .hero-search {
@@ -121,9 +120,9 @@ body {
 }
 
 .home-search-hero .search-field input {
-  border: 1px solid #a4b7dc;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f8fbff;
+  background: var(--surface-2);
   color: var(--text);
   box-shadow: none;
 }
@@ -135,9 +134,9 @@ body {
 }
 
 .summary-total-card {
-  border: 1px solid #c8d6f1;
-  background: #e4ecfb;
-  color: #142948;
+  border: 1px solid var(--line-soft);
+  background: var(--surface);
+  color: var(--text);
   box-shadow: none;
 }
 
@@ -213,7 +212,7 @@ body {
 
 .pmr-modes,
 .directory-tabs {
-  background: #e1e8f3;
+  background: #f0f2f6;
 }
 
 .pmr-modes button[aria-pressed="true"],
@@ -224,9 +223,9 @@ body {
 }
 
 .pmr-legend {
-  background: #eaf0f7;
-  border-color: #dce5f0;
-  color: #263950;
+  background: #f7f8fa;
+  border-color: var(--line-soft);
+  color: var(--muted);
   gap: 7px 12px;
 }
 
@@ -238,7 +237,7 @@ body {
 }
 
 .pmr-site {
-  background: #f8fafc;
+  background: #fff;
 }
 
 .pmr-tag[data-category="mdu"] {
@@ -378,18 +377,18 @@ body {
   }
 
   .mobile-nav {
-    background: #151e2d;
-    border-color: #30405a;
+    background: #fff;
+    border-color: var(--line-soft);
     box-shadow: none;
   }
 
   .mobile-nav .nav-link {
-    color: #c5d2e5;
+    color: var(--muted);
   }
 
   .mobile-nav .nav-link.active {
-    color: white;
-    background: #263958;
+    color: #203b94;
+    background: var(--accent-soft);
   }
 
   .directory-editor {
