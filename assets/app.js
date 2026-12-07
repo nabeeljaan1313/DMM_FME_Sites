@@ -1,3 +1,7 @@
+import {createPlanner} from "./planner.js";
+import {mountPmrImports} from "./pmr-import.js";
+import {parseCSV} from "./csv.js";
+
 "use strict";
 
 const CONFIG = window.DMM_CONFIG;
@@ -32,14 +36,14 @@ const ICONS = {
 const NAV = [
   {id:"dashboard", label:"Sites", eyebrow:"Site search & overview", icon:ICONS.sites},
   {id:"nearby", label:"Nearby", eyebrow:"Radius intelligence", icon:ICONS.nearby},
-  {id:"planner", label:"PM Planner", mobile:"Planner", eyebrow:"Daily route planning", icon:ICONS.planner},
+  {id:"planner", label:"PMR Planner", mobile:"Planner", eyebrow:"Field operations", icon:ICONS.planner},
   {id:"admin", label:"Admin", eyebrow:"Sheet management", icon:ICONS.admin}
 ];
 
 const state = {
-  sites: [], restrictions: [], restrictionMap: new Map(), loadedAt: null,
-  route: "dashboard", siteVisible: 80,
-  nearbyMap: null, plannerMap: null, plannerDays: [], plannerLocation: null, adminSelectedSite: null,
+  sites: [], siteMap: new Map(), restrictions: [], restrictionMap: new Map(), loadedAt: null,
+  route: "dashboard",
+  nearbyMap: null, adminSelectedSite: null,
   adminTab: "master", adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: "",
   homeQuery: "", homeMatches: [], homeVisible: HOME_PAGE_SIZE
 };
@@ -69,22 +73,6 @@ function cleanOwner(value) {
   if (!cleaned) return "";
   if (cleaned.toLowerCase().startsWith("nabeel")) return "Nabeel Jaan";
   return cleaned.replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function parseCSV(text) {
-  const rows = []; let row = [], field = "", quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c === '"') { if (text[i+1] === '"') { field += '"'; i++; } else quoted = false; }
-      else field += c;
-    } else if (c === '"') quoted = true;
-    else if (c === ",") { row.push(field); field = ""; }
-    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
-    else if (c !== "\r") field += c;
-  }
-  if (field.length || row.length) { row.push(field); rows.push(row); }
-  return rows;
 }
 
 function headerMap(row) {
@@ -130,7 +118,8 @@ function normalizeMaster(text) {
   };
   return rows.slice(headerIndex + 1).map((row) => {
     const get = (name) => fields[name] < 0 ? "" : norm(row[fields[name]]);
-    const latitude = Number(get("latitude")), longitude = Number(get("longitude"));
+    const rawLatitude = get("latitude"), rawLongitude = get("longitude");
+    const latitude = Number(rawLatitude), longitude = Number(rawLongitude);
     const rawOwner = cleanOwner(get("owner"));
     const isNewInstall = /^ftk$/i.test(rawOwner);
     const site = {
@@ -138,7 +127,8 @@ function normalizeMaster(text) {
       owner:isNewInstall ? "" : rawOwner, rawOwner, isNewInstall,
       connectivity:get("connectivity"), siteType:get("siteType")
     };
-    site.hasCoords = Number.isFinite(latitude) && Number.isFinite(longitude) && (latitude !== 0 || longitude !== 0);
+    site.hasCoords = Boolean(rawLatitude && rawLongitude) && Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180 && (latitude !== 0 || longitude !== 0);
     site.search = [site.siteId,site.powerOwner,site.owner,site.rawOwner,site.connectivity,site.siteType,site.isNewInstall?"new site ftk":(!site.owner?"unassigned":"")].join(" ").toLowerCase();
     return site;
   }).filter((site) => site.siteId);
@@ -163,6 +153,11 @@ function normalizeRestrictions(text) {
 
 function applySheetData(masterCsv, restrictionCsv, loadedAt = new Date()) {
   state.sites = normalizeMaster(masterCsv);
+  state.siteMap = new Map();
+  state.sites.forEach((site) => {
+    const id = site.siteId.toUpperCase();
+    if (!state.siteMap.has(id)) state.siteMap.set(id, site);
+  });
   state.restrictions = normalizeRestrictions(restrictionCsv);
   state.restrictionMap = new Map(state.restrictions.map((item) => [item.siteId.toUpperCase(), item]));
   state.sites.forEach((site) => {
@@ -196,7 +191,8 @@ async function loadData({silent = false, background = false} = {}) {
     applySheetData(masterCsv, restrictionCsv);
     saveSheetCache(masterCsv, restrictionCsv);
     updateSyncState();
-    renderCurrentView();
+    if (state.route === "planner") planner.updateSites();
+    else if (state.route !== "admin" || !silent) renderCurrentView();
     if (!silent) {
       progress.style.width = "100%"; message.textContent = `${state.sites.length.toLocaleString()} sites ready`;
       setTimeout(() => $("loadingScreen").classList.add("hidden"), 260);
@@ -206,6 +202,8 @@ async function loadData({silent = false, background = false} = {}) {
     if (!silent) {
       message.textContent = error.message || "Unable to load site data";
       progress.style.background = "var(--danger)";
+      $("loadingScreen").classList.add("hidden");
+      toast(message.textContent, "error");
     } else if (!background) toast(error.message || "Refresh failed", "error");
   } finally { $("refreshBtn")?.classList.remove("loading"); }
 }
@@ -215,7 +213,7 @@ function updateSyncState() {
 }
 
 function navMarkup(item, mobile = false) {
-  return `<button class="nav-link ${state.route === item.id ? "active" : ""}" data-route="${item.id}">${item.icon}<span>${esc(mobile && item.mobile ? item.mobile : item.label)}</span></button>`;
+  return `<button class="nav-link ${state.route === item.id ? "active" : ""}" data-route="${item.id}"${state.route === item.id ? ' aria-current="page"' : ""}>${item.icon}<span>${esc(mobile && item.mobile ? item.mobile : item.label)}</span></button>`;
 }
 
 function renderNavigation() {
@@ -231,6 +229,7 @@ function navigate(route) {
 }
 
 function setRoute(route) {
+  if (state.route === "planner" && route !== "planner") planner.stop();
   state.route = NAV.some((item) => item.id === route) ? route : "dashboard";
   document.querySelectorAll(".view").forEach((view) => { view.hidden = view.dataset.view !== state.route; });
   const meta = NAV.find((item) => item.id === state.route);
@@ -242,8 +241,7 @@ function setRoute(route) {
 }
 
 function renderCurrentView() {
-  if (!state.sites.length) return;
-  const renderers = {dashboard:renderDashboard,nearby:renderNearby,planner:renderPlanner,admin:renderAdmin};
+  const renderers = {dashboard:renderDashboard, nearby:renderNearby, planner:planner.render, admin:renderAdmin};
   renderers[state.route]?.();
 }
 
@@ -258,7 +256,13 @@ function siteRowMarkup(site) {
   </article>`;
 }
 
-function siteById(siteId) { return state.sites.find((site) => site.siteId.toUpperCase() === String(siteId).toUpperCase()); }
+function siteById(siteId) {
+  return state.siteMap.get(String(siteId).toUpperCase());
+}
+
+function restrictionFor(siteId) {
+  return state.restrictionMap.get(String(siteId).toUpperCase());
+}
 
 function openSiteDetail(siteOrId) {
   const site = typeof siteOrId === "string" ? siteById(siteOrId) : siteOrId;
@@ -476,127 +480,6 @@ function drawNearbyMap(center,radius,results,centerLabel="Search center") {
   state.nearbyMap.fitBounds(bounds,{padding:[28,28],maxZoom:16});
 }
 
-function parsePlannerInput(raw) {
-  const text = norm(raw); if (!text) return [];
-  const lines = text.split(/\r?\n/).map(norm).filter(Boolean);
-  const delimiter = lines.some((line) => line.includes("\t")) ? "\t" : lines.some((line) => line.includes(",")) ? "," : null;
-  const rows = lines.map((line) => delimiter ? line.split(delimiter).map(norm) : line.split(/\s+/).map(norm));
-  const aliases = ["site #","site id","site","siteid","site code"];
-  const first = rows[0].map(key);
-  const headerSite = first.findIndex((cell) => aliases.includes(cell));
-  const seen = new Set(), output = [];
-  const add = (siteId,fme="",woType="") => {
-    const cleaned = norm(siteId).replace(/^["']|["']$/g,"");
-    if (!cleaned || aliases.includes(key(cleaned)) || seen.has(cleaned.toUpperCase())) return;
-    seen.add(cleaned.toUpperCase()); output.push({siteId:cleaned,fme:norm(fme),woType:norm(woType)});
-  };
-  if (headerSite >= 0) {
-    const fmeIndex = first.findIndex((cell) => ["fme","engineer","fme name","assigned fme"].includes(cell));
-    const typeIndex = first.findIndex((cell) => ["pm ows wo type","wo type","work order type","type","category"].includes(cell));
-    rows.slice(1).forEach((row) => add(row[headerSite],fmeIndex>=0?row[fmeIndex]:"",typeIndex>=0?row[typeIndex]:""));
-  } else {
-    lines.forEach((line) => {
-      const tokens = line.split(/[\s,;|\t]+/).map(norm).filter(Boolean);
-      const known = tokens.filter((token) => siteById(token));
-      if (known.length) known.forEach((token) => add(token));
-      else {
-        const candidate = tokens.find((token) => /^[a-z]{2,}[a-z0-9-]*\d[a-z0-9-]*$/i.test(token));
-        if (candidate) add(candidate);
-      }
-    });
-  }
-  return output;
-}
-
-function optimizeRoute(points) {
-  if (points.length < 2) return [...points];
-  const remaining = [...points];
-  let start = 0;
-  for (let i=1;i<remaining.length;i++) if (remaining[i].longitude < remaining[start].longitude) start = i;
-  const route = [remaining.splice(start,1)[0]];
-  while (remaining.length) {
-    const current = route.at(-1); let nearest = 0, distance = Infinity;
-    remaining.forEach((point,index) => { const next = haversine(current,point); if (next < distance) { distance=next; nearest=index; } });
-    route.push(remaining.splice(nearest,1)[0]);
-  }
-  return route;
-}
-
-function renderPlanner() {
-  const view = $("view-planner");
-  if (state.plannerMap) { state.plannerMap.remove(); state.plannerMap = null; }
-  view.innerHTML = `<div class="section-intro"><div><h2>PM route planner</h2><p>Paste your monthly list and turn it into clear, map-first daily routes.</p></div></div>
-    <div class="planner-layout"><section class="panel"><div class="panel-body control-stack"><div class="field-group"><label>PM site list <span class="field-hint">IDs only or Excel column</span></label><textarea class="textarea-field paste-box" id="plannerInput" placeholder="Option 1 — IDs only:\nPKU006\nPKU012\nZND058\n\nOption 2 — paste a Site ID column with its header"></textarea></div><div class="input-help"><strong>Both formats work</strong><span>Paste only Site IDs, or include a Site ID / Site # column heading.</span></div><div class="field-group"><label>Sites per day</label><select class="select-field" id="sitesPerDay"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div><button class="button primary" id="buildPlan">${ICONS.route} Build optimized plan</button><button class="button ghost" id="clearPlan">Clear saved plan</button><div id="plannerNotice"></div></div></section>
-    <section class="panel map-panel" id="plannerMapShell"><div class="map-toolbar"><div><strong>Route visibility map</strong><span id="plannerMapMeta">Paste sites to create the route</span></div><div class="planner-map-actions"><button class="button location-button" id="plannerLocation">${ICONS.locate} My location</button><button class="button ghost fullscreen-button" data-fullscreen-map="plannerMapShell" data-map-kind="planner" title="Open map fullscreen" aria-label="Open planner map fullscreen">${ICONS.fullscreen}</button><button class="button ghost" id="copyFullPlan" disabled>${ICONS.copy} Copy plan</button></div></div><div class="map-canvas planner-map" id="plannerMap"><div class="map-placeholder"><div>${ICONS.route}<strong>Your field route will appear here</strong><span>Build a plan, then use My location to see the nearest PM site.</span></div></div></div></section></div>
-    <div id="plannerStats" style="margin-top:14px"></div><div class="day-list" id="plannerDays"></div>`;
-  const saved = localStorage.getItem("dmm_planner_input"); if (saved) $("plannerInput").value = saved;
-  $("buildPlan").addEventListener("click", buildPlan);
-  $("plannerLocation").addEventListener("click", () => locatePlannerUser());
-  $("clearPlan").addEventListener("click", () => { localStorage.removeItem("dmm_planner_input"); state.plannerDays=[]; if(state.plannerMap){state.plannerMap.remove();state.plannerMap=null;} renderPlanner(); toast("Planner cleared"); });
-  if (saved) buildPlan();
-  if (state.plannerLocation) updatePlannerLocationButton();
-  else navigator.permissions?.query({name:"geolocation"}).then((permission) => { if (permission.state==="granted") locatePlannerUser({silent:true}); }).catch(()=>{});
-}
-
-function updatePlannerLocationButton() {
-  const button=$("plannerLocation"); if(!button)return;
-  button.classList.toggle("active",!!state.plannerLocation);
-  button.innerHTML=state.plannerLocation?`${ICONS.locate} Location active`:`${ICONS.locate} My location`;
-  button.disabled=false;
-}
-
-function locatePlannerUser({silent=false}={}) {
-  if (!navigator.geolocation) return !silent && toast("Location is not available on this device","error");
-  const button=$("plannerLocation"); if(button){button.disabled=true;button.innerHTML=`${ICONS.locate} Locating…`;}
-  navigator.geolocation.getCurrentPosition((position)=>{
-    state.plannerLocation={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy};
-    updatePlannerLocationButton();
-    if(state.plannerDays.length)drawPlannerMap(state.plannerDays);
-    if(!silent)toast("Current location added to the PM map");
-  },()=>{updatePlannerLocationButton();if(!silent)toast("Location permission was not granted","error");},{enableHighAccuracy:true,timeout:12000,maximumAge:15000});
-}
-
-const DAY_COLORS = ["#4f008c","#d20a2e","#008c95","#e8790c","#2563eb","#c0268d","#16a34a","#7c3aed"];
-function buildPlan() {
-  const rows = parsePlannerInput($("plannerInput").value);
-  if (!rows.length) return toast("Paste at least one Site ID","error");
-  localStorage.setItem("dmm_planner_input",$("plannerInput").value);
-  const matched=[],unmatched=[];
-  rows.forEach((row) => { const site=siteById(row.siteId); if(site?.hasCoords) matched.push({...site,planFme:row.fme,woType:row.woType}); else unmatched.push(row); });
-  const route = optimizeRoute(matched), perDay = Number($("sitesPerDay").value), days=[];
-  for(let i=0;i<route.length;i+=perDay) days.push(route.slice(i,i+perDay));
-  state.plannerDays=days;
-  const totalMeters = days.reduce((sum,day) => sum + day.slice(1).reduce((s,site,i) => s+haversine(day[i],site),0),0);
-  $("plannerNotice").innerHTML = unmatched.length ? `<div class="warning-box">${unmatched.length} site${unmatched.length===1?"":"s"} could not be mapped: ${esc(unmatched.map((x)=>x.siteId).join(", "))}</div>` : "";
-  $("plannerStats").innerHTML = `<div class="planner-stats"><div class="compact-stat"><strong>${rows.length}</strong><span>Requested sites</span></div><div class="compact-stat"><strong>${days.length}</strong><span>Planned days</span></div><div class="compact-stat"><strong>${(totalMeters/1000).toFixed(1)}</strong><span>KM between sites</span></div><div class="compact-stat"><strong>${unmatched.length}</strong><span>Unmatched</span></div></div>`;
-  $("plannerDays").innerHTML = days.map((day,index)=>dayMarkup(day,index)).join("");
-  $("plannerDays").querySelectorAll("[data-day-toggle]").forEach((button)=>button.addEventListener("click",()=>button.closest(".day-card").classList.toggle("open")));
-  $("plannerDays").querySelectorAll("[data-day-route]").forEach((button)=>button.addEventListener("click",()=>window.open(dayRouteUrl(days[Number(button.dataset.dayRoute)]),"_blank","noopener")));
-  $("plannerDays").querySelectorAll("[data-day-copy]").forEach((button)=>button.addEventListener("click",()=>copyText(dayText(days[Number(button.dataset.dayCopy)],Number(button.dataset.dayCopy)+1),"Day plan copied")));
-  $("plannerMapMeta").textContent = `${matched.length} mapped sites · ${days.length} daily routes`;
-  $("copyFullPlan").disabled = !days.length; $("copyFullPlan").onclick=()=>copyText(days.map((day,i)=>dayText(day,i+1)).join("\n\n"),"Full plan copied");
-  drawPlannerMap(days);
-}
-
-function dayMarkup(day,index) {
-  let meters=0; for(let i=1;i<day.length;i++) meters+=haversine(day[i-1],day[i]);
-  return `<section class="day-card ${index===0?"open":""}"><header class="day-head" data-day-toggle><span class="day-number" style="background:${DAY_COLORS[index%DAY_COLORS.length]}">${index+1}</span><span class="day-title"><strong>Day ${index+1}</strong><small>${day.length} sites · ${(meters/1000).toFixed(1)} km between stops</small></span><span class="badge">${index===0?"Open":"View"}</span></header><div class="day-body">${day.map((site,stop)=>`<div class="stop-row"><span class="stop-index">${stop+1}</span><span><strong>${esc(site.siteId)}</strong><small>${esc(site.woType||site.owner||"Site visit")}${site.restriction?" · NO PHOTO":""}</small></span><a class="mini-button" href="${mapsUrl(site)}" target="_blank" rel="noopener">${ICONS.map}</a></div>`).join("")}<div class="section-actions" style="margin-top:10px"><button class="button" data-day-copy="${index}">${ICONS.copy} Copy</button><button class="button primary" data-day-route="${index}">${ICONS.route} Open route</button></div></div></section>`;
-}
-function dayRouteUrl(day) { if(day.length===1)return mapsUrl(day[0]); const origin=`${day[0].latitude},${day[0].longitude}`,destination=`${day.at(-1).latitude},${day.at(-1).longitude}`,waypoints=day.slice(1,-1).map((s)=>`${s.latitude},${s.longitude}`).join("|"); return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=driving${waypoints?`&waypoints=${encodeURIComponent(waypoints)}`:""}`; }
-function dayText(day,number) { return [`PM Visit Plan — Day ${number}`,"",...day.map((site,i)=>`${i+1}. ${site.siteId}${site.woType?` — ${site.woType}`:""}${site.restriction?" — NO PHOTO":""}`)].join("\n"); }
-function drawPlannerMap(days) {
-  if(state.plannerMap)state.plannerMap.remove(); $("plannerMap").innerHTML=""; state.plannerMap=baseMap("plannerMap"); const bounds=[];
-  days.forEach((day,dayIndex)=>{day.forEach((site,stopIndex)=>{const color=site.restriction?"#d20a2e":DAY_COLORS[dayIndex%DAY_COLORS.length];L.circleMarker([site.latitude,site.longitude],{radius:9,color:"#fff",weight:3,fillColor:color,fillOpacity:1}).addTo(state.plannerMap).bindPopup(`<b>${esc(site.siteId)}</b><br>Day ${dayIndex+1} · Stop ${stopIndex+1}${site.restriction?"<br><b>No photography</b>":""}`).bindTooltip(esc(site.siteId),{permanent:true,direction:"top",offset:[0,-10],className:"site-map-label"});bounds.push([site.latitude,site.longitude]);});});
-  if(state.plannerLocation){
-    const planned=days.flat();
-    const nearest=planned.reduce((best,site)=>{const distance=haversine(state.plannerLocation,site);return !best||distance<best.distance?{site,distance}:best;},null);
-    const icon=L.divIcon({className:"planner-user-icon",html:"<span></span>",iconSize:[26,26],iconAnchor:[13,13]});
-    L.marker([state.plannerLocation.latitude,state.plannerLocation.longitude],{icon,zIndexOffset:1000}).addTo(state.plannerMap).bindPopup(`<b>You are here</b>${nearest?`<br>Nearest PM site: <b>${esc(nearest.site.siteId)}</b><br>${formatDistance(nearest.distance)} away`:""}`).bindTooltip("You are here",{permanent:true,direction:"bottom",offset:[0,12],className:"user-map-label"});
-    bounds.push([state.plannerLocation.latitude,state.plannerLocation.longitude]);
-  }
-  if(bounds.length)state.plannerMap.fitBounds(bounds,{padding:[38,38],maxZoom:16});
-}
-
 async function apiPost(action,payload={}) {
   if(!CONFIG.ADMIN_API_URL)throw new Error("Admin API URL is not configured");
   const response=await fetch(CONFIG.ADMIN_API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action,...payload})});
@@ -621,9 +504,14 @@ function renderAdminGate() {
 function renderAdminWorkspace() {
   const view=$("view-admin");
   view.innerHTML=`<div class="section-intro"><div><h2>Spreadsheet editor</h2><p>Changes are validated here and saved to the corresponding Google Sheet row.</p></div><div class="section-actions"><button class="button ghost" id="adminRefresh">${ICONS.refresh} Refresh</button><button class="button danger" id="adminLogout">Lock</button></div></div>
+    <details class="panel pmr-admin"><summary>Monthly PMR uploads</summary><div class="panel-body" id="pmrImports"></div></details>
     <div class="admin-layout"><section class="panel"><div class="panel-body"><div class="search-field">${ICONS.search}<input id="adminSiteSearch" placeholder="Search Site ID or FME…"></div></div><div class="admin-search-results" id="adminSearchResults"></div></section><section class="panel" id="adminEditor">${emptyMarkup("Select a site to edit","Search the MASTER directory and choose a site.")}</section></div>`;
+  mountPmrImports($("pmrImports"), {endpoint:CONFIG.ADMIN_API_URL, esc, apiPost, getToken:() => state.adminToken, onAuthError:handleAdminError});
   $("adminLogout").addEventListener("click",()=>{state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();});
-  $("adminRefresh").addEventListener("click",()=>loadData({silent:true}));
+  $("adminRefresh").addEventListener("click", async () => {
+    await loadData({silent:true});
+    if ($("adminSiteSearch")) updateAdminSearch();
+  });
   $("adminSiteSearch").addEventListener("input",debounce(updateAdminSearch)); updateAdminSearch();
 }
 function updateAdminSearch() {
@@ -652,7 +540,7 @@ function renderRestrictionForm(site,restriction) {
 function handleAdminError(error) { if(/token|session|unauthorized/i.test(error.message)){state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();}toast(error.message,"error"); }
 
 function refreshVisibleMaps(mapKind = "") {
-  const maps = mapKind === "nearby" ? [state.nearbyMap] : mapKind === "planner" ? [state.plannerMap] : [state.nearbyMap,state.plannerMap];
+  const maps = mapKind === "nearby" ? [state.nearbyMap] : mapKind === "planner" ? [planner.map()] : [state.nearbyMap,planner.map()];
   setTimeout(() => maps.forEach((map) => map?.invalidateSize()),160);
 }
 
@@ -696,8 +584,15 @@ function initGlobalEvents() {
 async function init() {
   renderNavigation(); initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard");
   if (restoreSheetCache()) {
-    updateSyncState(); renderCurrentView(); $("loadingScreen").classList.add("hidden");
+    updateSyncState();
+    if (state.route === "planner") planner.updateSites();
+    else renderCurrentView(); $("loadingScreen").classList.add("hidden");
     loadData({silent:true,background:true});
   } else await loadData();
 }
+const planner = createPlanner({
+  view: $("view-planner"), icons: ICONS, endpoint: CONFIG.ADMIN_API_URL,
+  esc, norm, key, siteById, restrictionFor, baseMap, haversine, formatDistance, mapsUrl, copyText, toast
+});
+
 init();

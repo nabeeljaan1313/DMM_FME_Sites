@@ -5,6 +5,7 @@
  *   ADMIN_PASSWORD  A strong private password
  *   TOKEN_SECRET    A long random string (32+ characters)
  *   SHEET_ID        Optional; defaults to the current production workbook
+ *   PMR_SHEET_ID    Optional; a separate workbook for monthly PMR assignments
  *
  * Deploy as a Web app: Execute as Me, access Anyone.
  * The public deployment URL belongs in assets/config.js. The password stays here.
@@ -15,8 +16,15 @@ var MASTER_GID = 0;
 var RESTRICTIONS_GID = 1862410985;
 var TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 
-function doGet() {
-  return jsonResponse_({ ok: true, data: { service: "DMM Admin Gateway", status: "ready" } });
+function doGet(event) {
+  var params = (event && event.parameter) || {};
+  try {
+    if (params.action === "pmrMonths") return jsonResponse_({ ok: true, data: pmrMonths_() });
+    if (params.action === "pmrMonth") return jsonResponse_({ ok: true, data: readPmrMonth_(params.month) });
+    return jsonResponse_({ ok: true, data: { service: "DMM Admin Gateway", status: "ready" } });
+  } catch (error) {
+    return jsonResponse_({ ok: false, error: error.message || "Request failed" });
+  }
 }
 
 function doPost(event) {
@@ -28,6 +36,8 @@ function doPost(event) {
     var result;
     if (request.action === "updateMasterSite") result = updateMasterSite_(request);
     else if (request.action === "upsertRestriction") result = upsertRestriction_(request);
+    else if (request.action === "publishPmrMonth") result = publishPmrMonth_(request);
+    else if (request.action === "publishPmrChanges") result = publishPmrChanges_(request);
     else throw new Error("Unsupported action");
     return jsonResponse_({ ok: true, data: result });
   } catch (error) {
@@ -165,3 +175,132 @@ function safeEqual_(left, right) {
 function required_(value, label) { var cleaned = clean_(value); if (!cleaned) throw new Error(label + " is required"); return cleaned; }
 function clean_(value) { return String(value === null || value === undefined ? "" : value).trim(); }
 function jsonResponse_(payload) { return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON); }
+
+var PMR_TAB_NAME = /^PMR (\d{4}-(?:0[1-9]|1[0-2]))$/;
+var PMR_MAX_ASSIGNMENTS = 5000;
+var PMR_COLUMNS = 5;
+
+function pmrWorkbook_() {
+  var properties = PropertiesService.getScriptProperties();
+  return SpreadsheetApp.openById(properties.getProperty("PMR_SHEET_ID") || properties.getProperty("SHEET_ID") || DEFAULT_SHEET_ID);
+}
+
+function pmrTabName_(value) {
+  var name = "PMR " + clean_(value);
+  if (!PMR_TAB_NAME.test(name)) throw new Error("Choose a valid PMR month");
+  return name;
+}
+
+function pmrMonths_() {
+  return pmrWorkbook_().getSheets().reduce(function(months, sheet) {
+    var match = sheet.getName().match(PMR_TAB_NAME);
+    if (match && sheet.getLastRow() > 1) months.push(match[1]);
+    return months;
+  }, []).sort().reverse();
+}
+
+function readPmrMonth_(month) {
+  var name = pmrTabName_(month);
+  var workbook = pmrWorkbook_();
+  var assignments = readPmrTab_(workbook.getSheetByName(name));
+  var changeSheet = workbook.getSheetByName(changePmrTabName_(month));
+  var activeMonth = Utilities.formatDate(new Date(), "Asia/Riyadh", "yyyy-MM");
+  var changes = month === activeMonth ? readPmrTab_(changeSheet).rows : [];
+  return {
+    version: assignments.version,
+    changeVersion: pmrVersion_(changeSheet),
+    assignments: assignments.rows.map(function(row) {
+      return { siteId: String(row[0]), fme: String(row[1]), category: row[2], complete: row[3] === true };
+    }),
+    changes: changes.map(function(row) {
+      return { siteId: String(row[0]), changeId: String(row[1]), start: row[2], end: row[3] };
+    })
+  };
+}
+
+function readPmrTab_(sheet) {
+  if (!sheet || sheet.getLastRow() < 2) return { version: "", rows: [] };
+  var values = sheet.getRange(1, 1, sheet.getLastRow(), PMR_COLUMNS).getValues();
+  return { version: String(values[0][4] || ""), rows: values.slice(1).filter(function(row) { return !!row[0]; }) };
+}
+
+function pmrVersion_(sheet) {
+  return sheet && sheet.getLastRow() > 1 ? String(sheet.getRange("E1").getValue()) : "";
+}
+
+function changePmrTabName_(month) {
+  return pmrTabName_(month).replace("PMR ", "PMR Changes ");
+}
+
+function publishPmrMonth_(request) {
+  var tabName = pmrTabName_(request.month);
+  if (!Array.isArray(request.assignments) || !request.assignments.length || request.assignments.length > PMR_MAX_ASSIGNMENTS) {
+    throw new Error("Upload between 1 and " + PMR_MAX_ASSIGNMENTS + " PMR assignments");
+  }
+
+  var seen = Object.create(null);
+  var rows = request.assignments.map(function(item) {
+    var siteId = clean_(item.siteId).toUpperCase();
+    var fme = clean_(item.fme).replace(/\s+/g, " ");
+    var category = item.category;
+    if (!/^[A-Z0-9][A-Z0-9_-]{0,39}$/.test(siteId) || !fme || fme.length > 100 ||
+        /[\u0000-\u001f\u007f]/.test(fme) || (category !== "mdu" && category !== "wireless")) {
+      throw new Error("The upload contains an invalid PMR assignment");
+    }
+    var key = fme.toLowerCase() + "|" + siteId;
+    if (seen[key]) throw new Error("The upload contains a duplicate PMR assignment");
+    seen[key] = true;
+    // Escape spreadsheet formulas while keeping names and site IDs as text.
+    var literalName = /^[=+@'-]/.test(fme) ? "'" + fme : fme;
+    return ["'" + siteId, literalName, category, item.complete === true, ""];
+  });
+
+  return writePmrTab_(tabName, request.expectedVersion, ["Site ID", "FME", "Category", "Completed on upload"], rows);
+}
+
+function publishPmrChanges_(request) {
+  var month = clean_(request.month);
+  var tabName = changePmrTabName_(month);
+  if (!Array.isArray(request.changes) || !request.changes.length || request.changes.length > PMR_MAX_ASSIGNMENTS) {
+    throw new Error("Upload between 1 and " + PMR_MAX_ASSIGNMENTS + " Change IDs");
+  }
+  var monthStart = Date.parse(month + "-01T00:00:00+03:00");
+  var numbers = month.split("-").map(Number);
+  var monthEnd = Date.UTC(numbers[0], numbers[1], 1) - 3 * 60 * 60 * 1000;
+  var seen = Object.create(null);
+  var rows = request.changes.map(function(item) {
+    var siteId = clean_(item.siteId).toUpperCase();
+    var changeId = clean_(item.changeId);
+    var start = item.start, end = item.end;
+    if (!/^[A-Z0-9][A-Z0-9_-]{0,39}$/.test(siteId) || !/^[A-Z0-9][A-Z0-9_-]{0,79}$/.test(changeId) ||
+        !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end < monthStart || start >= monthEnd) {
+      throw new Error("The upload contains an invalid Change ID or validity period");
+    }
+    var key = siteId + "|" + changeId;
+    if (seen[key]) throw new Error("The upload contains a duplicate Change ID");
+    seen[key] = true;
+    return ["'" + siteId, "'" + changeId, start, end, ""];
+  });
+  return writePmrTab_(tabName, request.expectedVersion, ["Site ID", "Change ID", "Valid from", "Valid until"], rows);
+}
+
+function writePmrTab_(tabName, expectedVersion, columns, rows) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var workbook = pmrWorkbook_();
+    var sheet = workbook.getSheetByName(tabName);
+    if (pmrVersion_(sheet) !== clean_(expectedVersion)) throw new Error("This month's upload changed. Review it before publishing again.");
+    if (!sheet) sheet = workbook.insertSheet(tabName);
+
+    var count = rows.length;
+    var version = Utilities.getUuid();
+    rows.unshift(columns.concat(version));
+    var previousRows = sheet.getLastRow();
+    while (rows.length < previousRows) rows.push(["", "", "", "", ""]);
+    if (rows.length > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), rows.length - sheet.getMaxRows());
+    sheet.getRange(1, 1, rows.length, PMR_COLUMNS).setValues(rows);
+    SpreadsheetApp.flush();
+    return { version: version, count: count };
+  } finally { lock.releaseLock(); }
+}

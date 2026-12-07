@@ -6,7 +6,7 @@ A mobile-first field operations workspace for Dammam FMEs. The frontend is a bui
 
 - **Sites home** — instant site search, clickable FME/FTK/unassigned filters, highly readable clickable cards, detail/copy actions, direct Maps links and integrated no-photo reasons.
 - **Nearby** — radius search from a Site ID, coordinates, a Maps link or the phone's current location.
-- **PM Planner** — Excel/CSV paste, coordinate matching, color-grouped satellite markers, live user-location/nearest-site context, and Google Maps daily routes.
+- **PMR Planner** — monthly FME assignments, Change IDs and validity, category and photography markers, completion tracking, and Google Maps daily routes. Paste site IDs for an ad hoc plan.
 - **Admin** — authenticated editing for MASTER details and photography restrictions.
 
 The previous WNI module and previous admin panel were removed.
@@ -38,6 +38,15 @@ The public Cloudflare frontend must not contain a Google password or service-acc
 
 Admin sessions expire after eight hours. Every edit is also recorded in an automatically created `Admin Audit` sheet without passwords or session tokens.
 
+## Monthly PMR workflow
+
+1. Deploy the latest `apps-script/Code.gs` to the existing Apps Script web app URL. In **Deploy → Manage deployments**, edit the deployment and select a new version. The setup for Admin editing above also applies to PMR.
+2. Open **Admin → Monthly PMR uploads**. Choose the report month, upload the PMR `.xlsx`, review skipped rows and publish. The importer reads `Site #`, `FME`, `PM OWS WO Type` and optional `Status` from the `DB` tab. `MDU` is one category. `WL` and `WL + MDU` form the other. Other types are listed in the review. The import strips trailing FME phone numbers.
+3. Upload the approved Change Request export in the same Admin section, using the same month. The CSV uses `Opco Site Id` when that column exists, plus Change ID, planned timestamps and approval status. The planner shows approved IDs, start/end times in Riyadh time, and a Copy ID button. Change IDs are hidden once their report month ends in Riyadh. Historical PMR assignments remain selectable.
+4. Open **Planner → Monthly** and select the FME name. Added and completed sites are saved in the browser by month and FME. The published monthly workbook and Change Requests are shared across devices. Coordinates and no-photography rules come from the live site directory. Sites without coordinates remain in the list.
+
+The gateway stores the selected columns in `PMR YYYY-MM` and `PMR Changes YYYY-MM` workbook tabs. They are readable through the planner. Set the optional `PMR_SHEET_ID` script property to store them in a separate workbook. Publishing again replaces that month's selected upload after confirmation.
+
 ## Deploy to Cloudflare Pages
 
 This project does not need Node, npm or a build command.
@@ -65,7 +74,9 @@ Then open `http://localhost:4173`.
 
 - `index.html` — responsive application shell.
 - `assets/styles.css` — shared design system and responsive layouts.
-- `assets/app.js` — data normalization, navigation and all operational tools.
+- `assets/app.js` — site data, navigation, Nearby and Admin.
+- `assets/planner.js` and `assets/monthly-planner.js` — manual routes, monthly assignments and map markers.
+- `assets/pmr-data.js`, `assets/pmr-import.js` and `assets/workbook.js` — PMR and Change Request parsing, review and publishing.
 - `assets/config.js` — public workbook IDs and Apps Script deployment URL.
 - `apps-script/Code.gs` — private write gateway; deploy in Apps Script, not Cloudflare.
 - `_headers` — Cloudflare Pages security headers.
