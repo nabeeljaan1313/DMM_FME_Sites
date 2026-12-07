@@ -256,6 +256,7 @@ function navigate(route) {
 
 function setRoute(route) {
   if (state.route === "planner" && route !== "planner") planner.stop();
+  if (route !== "dashboard") closeMobileDirectorySearch();
   state.route = NAV.some((item) => item.id === route) ? route : "dashboard";
   document.querySelectorAll(".view").forEach((view) => { view.hidden = view.dataset.view !== state.route; });
   const meta = NAV.find((item) => item.id === state.route);
@@ -294,6 +295,7 @@ function restrictionFor(siteId) {
 function openSiteDetail(siteOrId) {
   const site = typeof siteOrId === "string" ? siteById(siteOrId) : siteOrId;
   if (!site) return;
+  if ($("view-dashboard").classList.contains("mobile-directory-search")) $("dashboardSearch").blur();
   const restriction = site.restriction;
   $("detailDrawer").innerHTML = `<header class="drawer-head"><div><strong class="site-id">${esc(site.siteId)}</strong><p>${esc(displayFme(site))} · ${esc(site.siteType || "Site")}</p></div><button class="drawer-close" id="drawerClose">${ICONS.close}</button></header>
     <div class="drawer-content">
@@ -325,6 +327,34 @@ function fmeCounts() {
   return [...counts.entries()].sort((a,b) => b[1] - a[1]);
 }
 
+const mobileDirectoryLayout = window.matchMedia("(max-width: 760px)");
+
+function syncMobileDirectoryViewport() {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const view = $("view-dashboard");
+  view.style.setProperty("--search-viewport-top", `${viewport.offsetTop}px`);
+  view.style.setProperty("--search-viewport-height", `${viewport.height}px`);
+}
+
+function openMobileDirectorySearch() {
+  const view = $("view-dashboard");
+  if (!mobileDirectoryLayout.matches || view.hidden || view.classList.contains("mobile-directory-search")) return;
+  view.classList.add("mobile-directory-search");
+  syncMobileDirectoryViewport();
+  window.visualViewport?.addEventListener("resize", syncMobileDirectoryViewport);
+  window.visualViewport?.addEventListener("scroll", syncMobileDirectoryViewport);
+}
+
+function closeMobileDirectorySearch() {
+  const view = $("view-dashboard");
+  if (!view.classList.contains("mobile-directory-search")) return;
+  $("dashboardSearch").blur();
+  view.classList.remove("mobile-directory-search");
+  window.visualViewport?.removeEventListener("resize", syncMobileDirectoryViewport);
+  window.visualViewport?.removeEventListener("scroll", syncMobileDirectoryViewport);
+}
+
 function renderDashboard() {
   const view = $("view-dashboard");
   const previousSearch = $("dashboardSearch");
@@ -333,6 +363,10 @@ function renderDashboard() {
     state.homeQuery = previousSearch.value;
     state.homeFilter = "";
     state.homeVisible = HOME_PAGE_SIZE;
+  }
+  if (view.classList.contains("mobile-directory-search")) {
+    updateHomeSearch(true);
+    return;
   }
   const fmes = fmeCounts();
   const ftkSites = state.sites.filter((site) => site.isNewInstall).length;
@@ -343,8 +377,9 @@ function renderDashboard() {
         <h1>Site directory</h1>
         <p>Find sites by ID, FME or site type.</p>
         <form class="home-search-form" id="homeSearchForm" role="search" aria-label="Site directory">
+          <button type="button" class="button home-search-back" id="homeSearchBack" aria-label="Back to site directory">Back</button>
           <div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" aria-label="Search by Site ID, FME or site type"
-            placeholder="Search sites" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div>
+            placeholder="Search sites" inputmode="search" enterkeyhint="search" autocomplete="off" value="${esc(state.homeQuery)}"></div>
           <button type="submit" class="button primary">Search</button>
         </form>
       </div>
@@ -375,6 +410,9 @@ function renderDashboard() {
     updateHomeSearch(true);
   };
   search.addEventListener("input", debounce(searchDirectory, 45));
+  search.addEventListener("focus", openMobileDirectorySearch);
+  search.addEventListener("click", openMobileDirectorySearch);
+  $("homeSearchBack").addEventListener("click", closeMobileDirectorySearch);
   $("homeSearchForm").addEventListener("submit", (event) => {
     event.preventDefault();
     searchDirectory();
@@ -418,6 +456,7 @@ function updateHomeSearch(recalculate = false) {
   const raw = $("dashboardSearch")?.value || "";
   const terms = key(raw).split(" ").filter(Boolean);
   const resultSection = $("homeSearchResults"), overview = $("dashboardOverview");
+  if (recalculate) resultSection.scrollTop = 0;
   if (!terms.length) { resultSection.hidden = true; overview.hidden = false; return; }
   if (recalculate || !state.homeMatches.length) {
     const query = key(raw);
@@ -708,6 +747,9 @@ function syncMapFullscreenControls() {
 }
 
 function initGlobalEvents() {
+  mobileDirectoryLayout.addEventListener("change", ({matches}) => {
+    if (!matches) closeMobileDirectorySearch();
+  });
   $("globalSearchBtn")?.addEventListener("click",()=>openGlobalSearch());
   $("closeSearchBtn").addEventListener("click",closeGlobalSearch);
   $("searchBackdrop").addEventListener("click",(event)=>{if(event.target===$("searchBackdrop"))closeGlobalSearch();});
@@ -725,7 +767,17 @@ function initGlobalEvents() {
   $("refreshBtn")?.addEventListener("click",()=>loadData({silent:true}));
   document.addEventListener("click",(event)=>{const button=event.target.closest("[data-fullscreen-map]");if(button)toggleMapFullscreen(button);});
   document.addEventListener("fullscreenchange",syncMapFullscreenControls);
-  document.addEventListener("keydown",(event)=>{if(event.key==="Escape"){if(!$("searchBackdrop").hidden)closeGlobalSearch();else closeDrawer();}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();openGlobalSearch();}});
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (!$("searchBackdrop").hidden) closeGlobalSearch();
+      else if ($("detailDrawer").classList.contains("open")) closeDrawer();
+      else closeMobileDirectorySearch();
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      openGlobalSearch();
+    }
+  });
   window.addEventListener("hashchange",()=>setRoute(location.hash.slice(1)));
 }
 
