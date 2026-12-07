@@ -18,7 +18,7 @@ export async function fetchPmr(endpoint, action, month, signal) {
 
 const imports = [
   {
-    title:"PMR assignments", extension:".xlsx", field:"assignments", version:"version", action:"publishPmrMonth",
+    title:"PMR assignments", extension:".xlsx", field:"assignments", version:"version", action:"publishPmrMonth", schema:2,
     help:"Select the Excel workbook containing the DB tab.",
     async parse(file) {
       const {readDbSheet} = await import("./workbook.js");
@@ -79,15 +79,18 @@ export function mountPmrImports(container, {endpoint, esc, apiPost, getToken, on
         if (!isCurrent()) return;
         const expectedVersion = published[source.version] || "";
         const rows = preview[source.field];
+        const needsUpdate = source.schema && (published.assignmentSchema || 0) < source.schema;
         result.innerHTML = `<p><strong>${rows.length} ready for ${esc(monthLabel(month))}</strong></p>
           ${preview.skipped.length ? `<details><summary>${preview.skipped.length} skipped rows</summary><ul class="pmr-skipped">${preview.skipped.map((row) =>
             `<li>Row ${esc(row.number)}${row.siteId ? ` · ${esc(row.siteId)}` : ""} · ${esc(row.reason)}</li>`).join("")}</ul></details>` : ""}
+          ${needsUpdate ? '<p class="pmr-error">Deploy the latest Apps Script version to publish all PMR types.</p>' : ""}
           ${expectedVersion ? '<label class="pmr-replace"><input type="checkbox"> Replace the published file for this month</label>' : ""}
           <button type="button" class="button primary">${expectedVersion ? "Replace upload" : "Publish upload"}</button>`;
         const confirm = result.querySelector("input");
         const publish = result.querySelector("button");
+        publish.disabled = Boolean(needsUpdate || confirm);
         if (confirm) {
-          publish.disabled = true;
+          confirm.disabled = Boolean(needsUpdate);
           confirm.addEventListener("change", () => { publish.disabled = !confirm.checked; });
         }
         publish.addEventListener("click", async () => {

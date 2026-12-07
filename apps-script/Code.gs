@@ -178,7 +178,8 @@ function jsonResponse_(payload) { return ContentService.createTextOutput(JSON.st
 
 var PMR_TAB_NAME = /^PMR (\d{4}-(?:0[1-9]|1[0-2]))$/;
 var PMR_MAX_ASSIGNMENTS = 5000;
-var PMR_COLUMNS = 5;
+var PMR_CHANGE_COLUMNS = 5;
+var PMR_ASSIGNMENT_COLUMNS = 6;
 
 function pmrWorkbook_() {
   var properties = PropertiesService.getScriptProperties();
@@ -202,15 +203,19 @@ function pmrMonths_() {
 function readPmrMonth_(month) {
   var name = pmrTabName_(month);
   var workbook = pmrWorkbook_();
-  var assignments = readPmrTab_(workbook.getSheetByName(name));
+  var assignments = readPmrTab_(workbook.getSheetByName(name), PMR_ASSIGNMENT_COLUMNS);
   var changeSheet = workbook.getSheetByName(changePmrTabName_(month));
   var activeMonth = Utilities.formatDate(new Date(), "Asia/Riyadh", "yyyy-MM");
-  var changes = month === activeMonth ? readPmrTab_(changeSheet).rows : [];
+  var changes = month === activeMonth ? readPmrTab_(changeSheet, PMR_CHANGE_COLUMNS).rows : [];
   return {
     version: assignments.version,
+    assignmentSchema: 2,
     changeVersion: pmrVersion_(changeSheet),
     assignments: assignments.rows.map(function(row) {
-      return { siteId: String(row[0]), fme: String(row[1]), category: row[2], complete: row[3] === true };
+      return {
+        siteId: String(row[0]), fme: String(row[1]), category: row[2],
+        complete: row[3] === true, workTypes: readPmrWorkTypes_(row[5])
+      };
     }),
     changes: changes.map(function(row) {
       return { siteId: String(row[0]), changeId: String(row[1]), start: row[2], end: row[3] };
@@ -218,9 +223,19 @@ function readPmrMonth_(month) {
   };
 }
 
-function readPmrTab_(sheet) {
+function readPmrWorkTypes_(value) {
+  if (!value) return [];
+  try {
+    var types = JSON.parse(value);
+    return Array.isArray(types) ? types.filter(function(type) { return typeof type === "string"; }) : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function readPmrTab_(sheet, width) {
   if (!sheet || sheet.getLastRow() < 2) return { version: "", rows: [] };
-  var values = sheet.getRange(1, 1, sheet.getLastRow(), PMR_COLUMNS).getValues();
+  var values = sheet.getRange(1, 1, sheet.getLastRow(), Math.min(width, sheet.getMaxColumns())).getValues();
   return { version: String(values[0][4] || ""), rows: values.slice(1).filter(function(row) { return !!row[0]; }) };
 }
 
@@ -243,19 +258,22 @@ function publishPmrMonth_(request) {
     var siteId = clean_(item.siteId).toUpperCase();
     var fme = clean_(item.fme).replace(/\s+/g, " ");
     var category = item.category;
-    if (!/^[A-Z0-9][A-Z0-9_-]{0,39}$/.test(siteId) || !fme || fme.length > 100 ||
-        /[\u0000-\u001f\u007f]/.test(fme) || (category !== "mdu" && category !== "wireless")) {
+    if (!siteId || !fme || /[\u0000-\u001f\u007f]/.test(siteId + fme) ||
+        ["mdu", "wireless", "sceco", "wifi", "other"].indexOf(category) === -1) {
       throw new Error("The upload contains an invalid PMR assignment");
     }
-    var key = fme.toLowerCase() + "|" + siteId;
+    var key = JSON.stringify([fme.toLowerCase(), siteId]);
     if (seen[key]) throw new Error("The upload contains a duplicate PMR assignment");
     seen[key] = true;
     // Escape spreadsheet formulas while keeping names and site IDs as text.
     var literalName = /^[=+@'-]/.test(fme) ? "'" + fme : fme;
-    return ["'" + siteId, literalName, category, item.complete === true, ""];
+    var workTypes = Array.isArray(item.workTypes) ? item.workTypes.map(clean_) : [];
+    var typeData = JSON.stringify(workTypes);
+    if (typeData.length > 50000) throw new Error("Too many PMR types for site " + siteId);
+    return ["'" + siteId, literalName, category, item.complete === true, "", typeData];
   });
 
-  return writePmrTab_(tabName, request.expectedVersion, ["Site ID", "FME", "Category", "Completed on upload"], rows);
+  return writePmrTab_(tabName, request.expectedVersion, ["Site ID", "FME", "Category", "Completed on upload", "", "PMR types from workbook"], rows);
 }
 
 function publishPmrChanges_(request) {
@@ -281,7 +299,7 @@ function publishPmrChanges_(request) {
     seen[key] = true;
     return ["'" + siteId, "'" + changeId, start, end, ""];
   });
-  return writePmrTab_(tabName, request.expectedVersion, ["Site ID", "Change ID", "Valid from", "Valid until"], rows);
+  return writePmrTab_(tabName, request.expectedVersion, ["Site ID", "Change ID", "Valid from", "Valid until", ""], rows);
 }
 
 function writePmrTab_(tabName, expectedVersion, columns, rows) {
@@ -295,11 +313,13 @@ function writePmrTab_(tabName, expectedVersion, columns, rows) {
 
     var count = rows.length;
     var version = Utilities.getUuid();
-    rows.unshift(columns.concat(version));
+    columns[4] = version;
+    rows.unshift(columns);
     var previousRows = sheet.getLastRow();
-    while (rows.length < previousRows) rows.push(["", "", "", "", ""]);
+    while (rows.length < previousRows) rows.push(Array(columns.length).fill(""));
     if (rows.length > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), rows.length - sheet.getMaxRows());
-    sheet.getRange(1, 1, rows.length, PMR_COLUMNS).setValues(rows);
+    if (columns.length > sheet.getMaxColumns()) sheet.insertColumnsAfter(sheet.getMaxColumns(), columns.length - sheet.getMaxColumns());
+    sheet.getRange(1, 1, rows.length, columns.length).setValues(rows);
     SpreadsheetApp.flush();
     return { version: version, count: count };
   } finally { lock.releaseLock(); }

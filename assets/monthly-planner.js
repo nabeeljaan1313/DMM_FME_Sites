@@ -1,4 +1,4 @@
-import {changeValidity, currentPmrMonth, monthLabel, PMR_CATEGORIES, pmrSiteId} from "./pmr-data.js";
+import {changeValidity, currentPmrMonth, monthLabel, PMR_CATEGORIES, pmrCategoriesFor, pmrSiteId, pmrTypeLabel} from "./pmr-data.js";
 import {fetchPmr} from "./pmr-import.js";
 
 const PROGRESS_KEY = "dmm_pmr_progress_v1";
@@ -179,7 +179,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     const progress = localProgress(month, fme);
     const rows = assignmentsFor(data, fme, progress);
     const pending = rows.filter((row) => !row.complete);
-    const visible = (row) => !category || row.category === category;
+    const visible = (row) => !category || pmrCategoriesFor(row).includes(category);
     const pendingVisible = pending.filter(visible);
     const complete = rows.filter((row) => row.complete && visible(row));
     status(`${pending.length} remaining · ${rows.length - pending.length} completed`);
@@ -197,7 +197,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
         : '<p class="pmr-empty">No remaining sites in this view.</p>'}
       ${complete.length ? `<details class="pmr-completed"${completedOpen ? " open" : ""}><summary>Completed sites (${complete.length})</summary>
         <ul class="pmr-sites">${complete.map((row) => siteRow(row, changesBySite.get(row.siteId))).join("")}</ul></details>` : ""}`;
-    renderPlan(pendingVisible.map((row) => ({...row, woType:PMR_CATEGORIES[row.category]})), perDay, "monthly");
+    renderPlan(pendingVisible.map((row) => ({...row, category:category || pmrCategoriesFor(row)[0], woType:pmrTypeLabel(row)})), perDay, "monthly");
   }
 
   function siteRow(row, changes = []) {
@@ -207,7 +207,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     return `<li class="pmr-site">
       <div class="pmr-site-head">
         <div><strong class="pmr-site-id">${id}</strong><div class="pmr-tags">
-          <span class="pmr-tag" data-category="${esc(row.category)}">${PMR_CATEGORIES[row.category]}</span>
+          <span class="pmr-tag" data-category="${pmrCategoriesFor(row)[0]}">${esc(pmrTypeLabel(row))}</span>
           ${restriction ? '<span class="pmr-tag pmr-no-photo">No photography</span>' : ""}
           ${site?.hasCoords ? "" : '<span class="pmr-tag">No coordinates</span>'}
         </div></div>

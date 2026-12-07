@@ -1,4 +1,5 @@
 import {createMonthlyPlanner} from "./monthly-planner.js";
+import {PMR_CATEGORIES} from "./pmr-data.js";
 
 function parsePlannerInput(raw, siteById, norm, key) {
   const text = norm(raw); if (!text) return [];
@@ -47,7 +48,25 @@ function optimizeRoute(points, haversine) {
 }
 
 const PASTE_KEY = "dmm_planner_input";
-const MAP_COLORS = {mdu:"#8b3df0", wireless:"#007e75", manual:"#5354c6"};
+const NO_PHOTO_MARK = '<i class="pmr-photo-mark" aria-hidden="true"></i>';
+const CATEGORY_LEGEND = Object.entries(PMR_CATEGORIES).map(([category, label]) =>
+  `<span><i class="pmr-dot" data-marker="${category}">${category === "sceco" ? "S" : ""}</i> ${label}</span>`
+).join("");
+
+function placeMapLabels(canvas) {
+  const area = canvas.getBoundingClientRect();
+  const placed = [];
+  const labels = [...canvas.querySelectorAll(".pmr-map-id")];
+  labels.sort((a, b) => Number(b.classList.contains("pmr-map-id-restricted")) - Number(a.classList.contains("pmr-map-id-restricted")));
+  for (const label of labels) {
+    const box = label.getBoundingClientRect();
+    const fits = box.left >= area.left && box.top >= area.top && box.right <= area.right && box.bottom <= area.bottom;
+    const overlaps = placed.some((other) => box.left < other.right + 2 && box.right > other.left - 2 &&
+      box.top < other.bottom + 2 && box.bottom > other.top - 2);
+    label.style.visibility = fits && !overlaps ? "" : "hidden";
+    if (fits && !overlaps) placed.push(box);
+  }
+}
 const MANUAL_DAYS = ["#4f008c", "#087e79", "#2563eb", "#9a5708", "#9b228b"];
 
 export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, restrictionFor, baseMap, haversine, formatDistance, mapsUrl, copyText, toast}) {
@@ -91,8 +110,8 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
             </div>
           </div>
           <div class="pmr-legend" aria-label="Map legend">
-            ${mode === "monthly" ? '<span><i data-marker="mdu">M</i> MDU</span><span><i data-marker="wireless">W</i> Wireless / Wireless + MDU</span>' : '<span><i data-marker="manual"></i> Color by route day</span>'}
-            <span><i class="pmr-legend-restricted">!</i> No photography</span>
+            ${mode === "monthly" ? CATEGORY_LEGEND : '<span><i class="pmr-dot" data-marker="manual"></i> Color by route day</span>'}
+            <span>${NO_PHOTO_MARK} No photography</span>
           </div>
           <div class="map-canvas pmr-map" id="plannerMap"></div>
         </section>
@@ -233,23 +252,26 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       canvas.replaceChildren();
       map = baseMap("plannerMap");
       markers = L.layerGroup().addTo(map);
+      map.on("moveend zoomend resize", () => placeMapLabels(canvas));
     }
     markers.clearLayers();
     const bounds = [];
     days.forEach((day, index) => day.forEach((site, stopIndex) => {
       const position = [site.latitude, site.longitude];
       const category = site.category || "manual";
-      const color = MAP_COLORS[category] || MAP_COLORS.manual;
-      const label = category === "mdu" ? "M" : category === "wireless" ? "W" : String(index + 1);
+      const style = category === "manual" ? ` style="--pmr-dot-color:${MANUAL_DAYS[index % MANUAL_DAYS.length]}"` : "";
       const icon = L.divIcon({
         className:"pmr-marker-icon",
-        html:`<span class="pmr-marker" style="--pmr-marker-color:${mode === "manual" ? MANUAL_DAYS[index % MANUAL_DAYS.length] : color}">${label}</span>${site.restriction ? '<span class="pmr-marker-warning" aria-hidden="true">!</span>' : ""}`,
-        iconSize:[32,32],
-        iconAnchor:[16,16]
+        html:`<span class="pmr-dot" data-marker="${esc(category)}"${style}>${category === "sceco" ? "S" : ""}</span>${site.restriction ? NO_PHOTO_MARK : ""}`,
+        iconSize:[24,24],
+        iconAnchor:[12,12]
       });
       const title = [site.siteId, site.woType, site.restriction && "No photography"].filter(Boolean).join(" · ");
       L.marker(position, {icon, title, alt:title}).addTo(markers)
-        .bindTooltip(esc(title))
+        .bindTooltip(esc(site.siteId), {
+          permanent:true, direction:"right", offset:[7,0],
+          className:site.restriction ? "pmr-map-id pmr-map-id-restricted" : "pmr-map-id"
+        })
         .bindPopup(`<strong>${esc(site.siteId)}</strong><br>${site.woType ? `${esc(site.woType)}<br>` : ""}Day ${index + 1} · Stop ${stopIndex + 1}
           ${site.restriction ? `<br><strong>No photography</strong><br>${esc(site.restriction.reason)}` : ""}
           <br><a href="${mapsUrl(site)}" target="_blank" rel="noopener">Open in Google Maps</a>`);
@@ -267,8 +289,10 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
         .bindPopup(`<strong>You are here</strong>${nearest ? `<br>Nearest PMR site: ${esc(nearest.site.siteId)} · ${formatDistance(nearest.distance)}` : ""}`);
       bounds.push(position);
     }
-    if (bounds.length) map.fitBounds(bounds, {padding:[32,32], maxZoom:16});
-    else {
+    if (bounds.length) {
+      map.fitBounds(bounds, {padding:[32,32], maxZoom:16});
+      placeMapLabels(canvas);
+    } else {
       map.remove();
       map = undefined;
       markers = undefined;

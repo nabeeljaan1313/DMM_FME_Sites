@@ -1,13 +1,30 @@
 export const PMR_CATEGORIES = Object.freeze({
   mdu: "MDU",
-  wireless: "Wireless / Wireless + MDU"
+  wireless: "Wireless / Wireless + MDU",
+  sceco: "SCECO",
+  wifi: "Wi-Fi",
+  other: "Other"
 });
 
 export function pmrCategory(value) {
   const type = String(value ?? "").trim().toUpperCase().replace(/\s+/g, "");
   if (type === "MDU") return "mdu";
-  if (["WL", "WIRELESS", "WL+MDU", "WIRELESS+MDU"].includes(type)) return "wireless";
-  return "";
+  if (["WL", "WIRELESS", "WL+MDU", "WIRELESS+MDU", "MDU+WL", "MDU+WIRELESS"].includes(type)) return "wireless";
+  if (["SCECO", "SEC"].includes(type)) return "sceco";
+  if (["WIFI", "WI-FI"].includes(type)) return "wifi";
+  return "other";
+}
+
+export function pmrCategoriesFor(assignment) {
+  return assignment.workTypes?.length
+    ? [...new Set(assignment.workTypes.map(pmrCategory))]
+    : [Object.hasOwn(PMR_CATEGORIES, assignment.category) ? assignment.category : "other"];
+}
+
+export function pmrTypeLabel(assignment) {
+  return assignment.workTypes?.length
+    ? assignment.workTypes.map((type) => type || PMR_CATEGORIES.other).join(" / ")
+    : PMR_CATEGORIES[pmrCategoriesFor(assignment)[0]];
 }
 
 export function pmrSiteId(value) {
@@ -34,37 +51,34 @@ export function parseMonthlyRows(rows) {
   });
   if (start === -1) throw new Error("DB must have Site #, FME and PM OWS WO Type columns.");
   const cols = headers(rows[start].values);
-  const assignments = [];
   const skipped = [];
-  const seen = new Map();
+  const assignments = new Map();
 
   for (const {number, values} of rows.slice(start + 1)) {
     const cell = (column) => String(values[column] ?? "").trim();
-    const siteId = pmrSiteId(cell(cols.site));
-    const fme = cell(cols.fme).replace(/\s*\+?\s*\(?\d[\d ()-]{8,}\d\)?\s*$/, "").trim().replace(/\s+/g, " ");
+    const siteId = pmrSiteId(cell(cols.site).replace(/[\u0000-\u001f\u007f]+/g, " "));
+    const engineer = cell(cols.fme).replace(/\s*\+?\s*\(?\d[\d ()-]{8,}\d\)?\s*$/, "").trim().replace(/\s+/g, " ");
+    const fme = engineer || "Unassigned";
     const type = cell(cols.type);
-    if (!siteId && !fme && !type) continue;
+    if (!siteId) {
+      if (engineer || type || cell(cols.status)) skipped.push({number, reason:"No Site ID in this row"});
+      continue;
+    }
 
     const category = pmrCategory(type);
-    if (!validSiteId.test(siteId) || !fme || fme.length > 100 || !category) {
-      const reason = !validSiteId.test(siteId) ? "Invalid Site ID" : !fme || fme.length > 100
-        ? "Missing or invalid FME" : `Unmapped type: ${type || "(blank)"}`;
-      skipped.push({number, siteId, reason});
-      continue;
-    }
-    const id = `${fme.toLowerCase()}\u0000${siteId}`;
-    if (seen.has(id)) {
-      if (seen.get(id) !== category) skipped.push({number, siteId, reason: "Conflicting category for the same FME and site"});
-      continue;
-    }
-
-    seen.set(id, category);
+    const id = JSON.stringify([fme.toLowerCase(), siteId]);
     const complete = /^(complete|completed|done|closed)$/i.test(cell(cols.status));
-    assignments.push({siteId, fme, category, complete});
+    const existing = assignments.get(id);
+    if (existing) {
+      if (!existing.workTypes.includes(type)) existing.workTypes.push(type);
+      existing.complete &&= complete;
+    } else {
+      assignments.set(id, {siteId, fme, category, complete, workTypes:[type]});
+    }
   }
 
-  if (!assignments.length) throw new Error("No valid PMR assignments were found on DB.");
-  return {assignments, skipped};
+  if (!assignments.size) throw new Error("No PMR rows with a Site ID were found on DB.");
+  return {assignments:[...assignments.values()], skipped};
 }
 
 export function currentPmrMonth() {
