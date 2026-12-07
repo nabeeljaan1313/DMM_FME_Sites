@@ -54,18 +54,38 @@ const CATEGORY_LEGEND = Object.entries(PMR_CATEGORIES).map(([category, label]) =
   `<span><i class="pmr-dot" data-marker="${category}">${MAP_MARKS[category] || ""}</i> ${label}</span>`
 ).join("");
 
-function placeMapLabels(canvas) {
+function placeMapLabels(map, markers, canvas) {
   const area = canvas.getBoundingClientRect();
-  const placed = [];
-  const labels = [...canvas.querySelectorAll(".pmr-map-id")];
-  labels.sort((a, b) => Number(b.classList.contains("pmr-map-id-restricted")) - Number(a.classList.contains("pmr-map-id-restricted")));
-  for (const label of labels) {
-    const box = label.getBoundingClientRect();
-    const fits = box.left >= area.left && box.top >= area.top && box.right <= area.right && box.bottom <= area.bottom;
-    const overlaps = placed.some((other) => box.left < other.right + 2 && box.right > other.left - 2 &&
-      box.top < other.bottom + 2 && box.bottom > other.top - 2);
-    label.style.visibility = fits && !overlaps ? "" : "hidden";
-    if (fits && !overlaps) placed.push(box);
+  if (!area.width || !area.height) return;
+  canvas.classList.toggle("pmr-compact-labels", map.getZoom() <= 12);
+  const entries = markers.getLayers().flatMap((marker) => {
+    const label = marker.getTooltip()?.getElement();
+    if (!label) return [];
+    label.style.translate = "";
+    const point = map.latLngToContainerPoint(marker.getLatLng());
+    if (point.x < 0 || point.y < 0 || point.x > area.width || point.y > area.height) return [];
+    return [{label, point}];
+  });
+
+  const placed = [...canvas.closest(".pmr-map-panel").querySelectorAll(".pmr-map-actions, .pmr-legend")]
+    .map((control) => control.getBoundingClientRect())
+    .filter((box) => box.bottom > area.top && box.top < area.bottom);
+  const measured = entries.map(({label, point}) => ({label, point, box:label.getBoundingClientRect()}));
+  for (const {label, point, box} of measured) {
+    const {width, height} = box;
+    const clampX = (x) => Math.max(area.left + 3, Math.min(x, area.right - width - 3));
+    const clampY = (y) => Math.max(area.top + 3, Math.min(y, area.bottom - height - 3));
+    const leftSide = area.left + point.x - width - 15;
+    const columnStep = width + 4;
+    const columnPositions = [box.left, leftSide, box.left + columnStep, leftSide - columnStep].map(clampX);
+    const rowStep = height + 3;
+    const candidates = [0, -1, 1, -2, 2, -3, 3, -4, 4].flatMap((row) => columnPositions.map((left) => ({
+      left, top:clampY(box.top + row * rowStep)
+    })));
+    const selected = candidates.find(({left, top}) => !placed.some((other) =>
+      left < other.right + 2 && left + width + 2 > other.left && top < other.bottom + 2 && top + height + 2 > other.top)) || candidates[0];
+    placed.push({...selected, right:selected.left + width, bottom:selected.top + height});
+    label.style.translate = `${selected.left - box.left}px ${selected.top - box.top}px`;
   }
 }
 const MANUAL_DAYS = ["#ffe250", "#58edff", "#ff9cda", "#c9ff70", "#d5caff"];
@@ -75,6 +95,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
   let mode = "monthly";
   let map;
   let markers;
+  let labelFrame;
   let location;
   let days = [];
   let sourceRows = [];
@@ -83,6 +104,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
 
   function stop() {
     monthly.stop();
+    cancelAnimationFrame(labelFrame);
     map?.remove();
     map = undefined;
     markers = undefined;
@@ -108,16 +130,18 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
         <section class="panel map-panel pmr-map-panel" id="plannerMapShell" aria-label="Assigned sites map">
           <div class="map-toolbar">
             <div><strong>Site map</strong><span id="plannerMapMeta">No sites mapped</span></div>
-            <div class="pmr-map-actions">
-              <button type="button" class="button" id="plannerLocation">${icons.locate} My location</button>
-              <button type="button" class="button fullscreen-button" data-fullscreen-map="plannerMapShell" data-map-kind="planner" aria-label="Open planner map fullscreen" title="Open map fullscreen">${icons.fullscreen}</button>
-            </div>
           </div>
           <div class="pmr-legend" aria-label="Map legend">
             ${mode === "monthly" ? CATEGORY_LEGEND : '<span><i class="pmr-dot" data-marker="manual"></i> Color by route day</span>'}
             <span>${NO_PHOTO_MARK} No photography</span>
           </div>
-          <div class="map-canvas pmr-map" id="plannerMap"></div>
+          <div class="pmr-map-frame">
+            <div class="map-canvas pmr-map" id="plannerMap"></div>
+            <div class="pmr-map-actions">
+              <button type="button" class="pmr-map-control fullscreen-button" data-fullscreen-map="plannerMapShell" data-map-kind="planner" aria-label="Open map fullscreen" aria-pressed="false" title="Open map fullscreen">${icons.fullscreen}${icons.exitFullscreen}</button>
+              <button type="button" class="pmr-map-control pmr-location-control" id="plannerLocation" aria-label="My location" title="My location">${icons.locate}</button>
+            </div>
+          </div>
         </section>
         <section class="panel pmr-panel pmr-site-lists" id="pmrSiteLists" aria-label="Assigned PMR sites" hidden></section>
       </div>
@@ -191,7 +215,8 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     const button = element("plannerLocation");
     if (!button) return;
     button.classList.toggle("active", Boolean(location));
-    button.innerHTML = `${icons.locate} ${location ? "Location active" : "My location"}`;
+    button.setAttribute("aria-busy", "false");
+    button.title = location ? "Refresh my location" : "My location";
     button.disabled = false;
   }
 
@@ -199,7 +224,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     if (!navigator.geolocation) return toast("Location is not available on this device.", "error");
     const button = element("plannerLocation");
     button.disabled = true;
-    button.textContent = "Locating…";
+    button.setAttribute("aria-busy", "true");
     navigator.geolocation.getCurrentPosition(({coords}) => {
       location = {latitude:coords.latitude, longitude:coords.longitude};
       if (!view.hidden) {
@@ -210,6 +235,13 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       updateLocationButton();
       toast("Location permission was not granted.", "error");
     }, {enableHighAccuracy:true, timeout:12000, maximumAge:15000});
+  }
+
+  function scheduleMapLabels() {
+    cancelAnimationFrame(labelFrame);
+    labelFrame = requestAnimationFrame(() => {
+      if (map && markers) placeMapLabels(map, markers, element("plannerMap"));
+    });
   }
 
   function renderPlan(rows, perDay, planMode, {keepMapView = false} = {}) {
@@ -283,7 +315,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       canvas.replaceChildren();
       map = baseMap("plannerMap");
       markers = L.layerGroup().addTo(map);
-      map.on("moveend zoomend resize", () => placeMapLabels(canvas));
+      map.on("moveend zoomend resize", scheduleMapLabels);
     }
     markers.clearLayers();
     const bounds = [];
@@ -320,7 +352,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     }
     if (bounds.length) {
       if (!keepMapView || !hadMap) map.fitBounds(bounds, {padding:[32,32], maxZoom:16});
-      placeMapLabels(canvas);
+      scheduleMapLabels();
     } else {
       map.remove();
       map = undefined;

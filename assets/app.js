@@ -28,6 +28,7 @@ const ICONS = {
   alert:'<svg viewBox="0 0 24 24"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5M12 17.5v.1"/></svg>',
   locate:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
   fullscreen:'<svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>',
+  exitFullscreen:'<svg viewBox="0 0 24 24"><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5"/></svg>',
   route:'<svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h2a4 4 0 0 0 4-4v-4a4 4 0 0 1 4-4"/></svg>',
   copy:'<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/></svg>',
   refresh:'<svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.7-2L20 9M4 15l2.2 2a7 7 0 0 0 11.7-2"/></svg>',
@@ -727,10 +728,11 @@ async function toggleMapFullscreen(button) {
   if (!shell) return;
   try {
     if (document.fullscreenElement === shell) await document.exitFullscreen();
+    else if (shell.classList.contains("map-expanded")) shell.classList.remove("map-expanded");
     else if (shell.requestFullscreen) await shell.requestFullscreen();
-    else shell.classList.toggle("map-expanded");
+    else shell.classList.add("map-expanded");
   } catch {
-    shell.classList.toggle("map-expanded");
+    if (document.fullscreenElement !== shell) shell.classList.add("map-expanded");
   }
   syncMapFullscreenControls();
 }
@@ -740,6 +742,7 @@ function syncMapFullscreenControls() {
     const shell=$(button.dataset.fullscreenMap);
     const expanded=document.fullscreenElement===shell || shell?.classList.contains("map-expanded");
     button.classList.toggle("active",expanded);
+    button.setAttribute("aria-pressed", String(expanded));
     button.title=expanded?"Exit fullscreen":"Open map fullscreen";
     button.setAttribute("aria-label",expanded?"Exit map fullscreen":"Open map fullscreen");
   });
@@ -771,7 +774,11 @@ function initGlobalEvents() {
     if (event.key === "Escape") {
       if (!$("searchBackdrop").hidden) closeGlobalSearch();
       else if ($("detailDrawer").classList.contains("open")) closeDrawer();
-      else closeMobileDirectorySearch();
+      else {
+        const expandedMap = document.querySelector(".map-expanded [data-fullscreen-map]");
+        if (expandedMap) toggleMapFullscreen(expandedMap);
+        else closeMobileDirectorySearch();
+      }
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
