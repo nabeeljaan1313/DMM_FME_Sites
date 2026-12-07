@@ -21,7 +21,8 @@ function doGet(event) {
   try {
     if (params.action === "pmrMonths") return jsonResponse_({ ok: true, data: pmrMonths_() });
     if (params.action === "pmrMonth") return jsonResponse_({ ok: true, data: readPmrMonth_(params.month) });
-    return jsonResponse_({ ok: true, data: { service: "DMM Admin Gateway", status: "ready", directorySchema: 1 } });
+    if (params.action === "tcnProfile") return jsonResponse_({ ok: true, data: readTcnProfile_(params) });
+    return jsonResponse_({ ok: true, data: { service: "DMM Admin Gateway", status: "ready", directorySchema: 1, tcnProfileSchema: 1 } });
   } catch (error) {
     return jsonResponse_({ ok: false, error: error.message || "Request failed" });
   }
@@ -40,6 +41,9 @@ function doPost(event) {
     else if (request.action === "setDirectorySiteArchived") result = setDirectorySiteArchived_(request);
     else if (request.action === "publishPmrMonth") result = publishPmrMonth_(request);
     else if (request.action === "publishPmrChanges") result = publishPmrChanges_(request);
+    else if (request.action === "listTcnProfiles") result = listTcnProfiles_();
+    else if (request.action === "saveTcnProfile") result = saveTcnProfile_(request);
+    else if (request.action === "importTcnProfiles") result = importTcnProfiles_(request);
     else throw new Error("Unsupported action");
     return jsonResponse_({ ok: true, data: result });
   } catch (error) {
@@ -489,6 +493,139 @@ function setDirectorySiteArchived_(request) {
       range: cell, before: [cell.getValue()], after: [request.archived ? "archived" : ""]
     }], request.archived ? "MASTER_ARCHIVE" : "MASTER_RESTORE", siteId, request);
     return { siteId: siteId, archived: request.archived };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+var TCN_PROFILE_PREFIX = "TCN_PROFILE_";
+
+function tcnProfileKey_(fme) {
+  var normalized = clean_(fme).replace(/\s+/g, " ").toLowerCase();
+  if (normalized === "nabeel") normalized = "nabeel jaan";
+  return TCN_PROFILE_PREFIX + encodeURIComponent(normalized);
+}
+
+function tcnProfileName_(fme) {
+  return tcnProfileKey_(fme) === tcnProfileKey_("nabeel jaan") ? "Nabeel Jaan" : clean_(fme);
+}
+
+function defaultTcnProfile_(fme) {
+  if (tcnProfileKey_(fme) !== tcnProfileKey_("nabeel jaan")) return null;
+  return { fme: "Nabeel Jaan", team: "Nabeel Jaan", whatsapp: "0508130494", mobile: "0508130494", company: "MME", operator: "STC" };
+}
+
+function readStoredTcnProfile_(properties, fme) {
+  var value = properties.getProperty(tcnProfileKey_(fme));
+  return value ? JSON.parse(value) : defaultTcnProfile_(fme);
+}
+
+function readTcnProfile_(params) {
+  var month = clean_(params.month);
+  var fme = required_(params.fme, "FME");
+  var tab = pmrTabName_(month);
+  var current = Utilities.formatDate(new Date(), "Asia/Riyadh", "yyyy-MM");
+  if (month !== current) return { profile: null };
+
+  var key = tcnProfileKey_(fme);
+  var assignments = readPmrTab_(pmrWorkbook_().getSheetByName(tab), PMR_ASSIGNMENT_COLUMNS);
+  var listed = assignments.rows.some(function(row) { return tcnProfileKey_(row[1]) === key; });
+  if (!listed) return { profile: null };
+
+  var profile = readStoredTcnProfile_(PropertiesService.getScriptProperties(), fme);
+  return { profile: profile ? {
+    team: profile.team, whatsapp: profile.whatsapp, mobile: profile.mobile, company: profile.company, operator: profile.operator
+  } : null };
+}
+
+function listTcnProfiles_() {
+  var properties = PropertiesService.getScriptProperties();
+  var entries = {};
+  var names = {};
+  var stored = properties.getProperties();
+  Object.keys(stored).filter(function(key) { return key.indexOf(TCN_PROFILE_PREFIX) === 0; }).forEach(function(key) {
+    entries[key] = JSON.parse(stored[key]);
+    names[key] = entries[key].fme;
+  });
+
+  var fallback = defaultTcnProfile_("nabeel jaan");
+  var nabeelKey = tcnProfileKey_(fallback.fme);
+  if (!entries[nabeelKey]) entries[nabeelKey] = fallback;
+  names[nabeelKey] = entries[nabeelKey].fme;
+
+  var months = pmrMonths_();
+  if (months.length) {
+    var sheet = pmrWorkbook_().getSheetByName(pmrTabName_(months[0]));
+    readPmrTab_(sheet, PMR_ASSIGNMENT_COLUMNS).rows.forEach(function(row) {
+      if (row[1]) names[tcnProfileKey_(row[1])] = tcnProfileName_(row[1]);
+    });
+  }
+  var profiles = Object.keys(names).map(function(key) {
+    return entries[key] || { fme: names[key], team: names[key], whatsapp: "", mobile: "", company: "MME", operator: "STC" };
+  });
+  profiles.sort(function(a, b) { return a.fme.localeCompare(b.fme); });
+  return { profiles: profiles };
+}
+
+function cleanTcnProfile_(input) {
+  if (!input || typeof input !== "object") throw new Error("Enter valid TCN message details");
+  var profile = {
+    fme: tcnProfileName_(required_(input.fme, "FME")),
+    team: required_(input.team, "Team name"),
+    whatsapp: required_(input.whatsapp, "WhatsApp contact"),
+    mobile: required_(input.mobile, "Mobile number"),
+    company: required_(input.company, "Company"),
+    operator: required_(input.operator, "Operator")
+  };
+  Object.keys(profile).forEach(function(field) {
+    if (profile[field].length > 120 || /[\u0000-\u001f\u007f]/.test(profile[field])) {
+      throw new Error("Use single-line TCN profile details of at most 120 characters");
+    }
+  });
+  [profile.whatsapp, profile.mobile].forEach(function(value) {
+    var digits = value.replace(/\D/g, "");
+    if (!/^\+?[\d() -]+$/.test(value) || digits.length < 7 || digits.length > 15) {
+      throw new Error("Enter a valid WhatsApp contact and mobile number");
+    }
+  });
+  return profile;
+}
+
+function saveTcnProfile_(request) {
+  var profile = cleanTcnProfile_(request.profile);
+  var properties = PropertiesService.getScriptProperties();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    properties.setProperty(tcnProfileKey_(profile.fme), JSON.stringify(profile));
+    return { profile: profile };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function importTcnProfiles_(request) {
+  if (!Array.isArray(request.contacts) || request.contacts.length < 1 || request.contacts.length > 200) {
+    throw new Error("Choose a workbook with 1 to 200 FME contacts");
+  }
+  var profiles = request.contacts.map(function(contact) {
+    return cleanTcnProfile_({
+      fme: contact.name, team: tcnProfileName_(contact.name), whatsapp: contact.phone,
+      mobile: contact.phone, company: "MME", operator: "STC"
+    });
+  });
+  var properties = PropertiesService.getScriptProperties();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var updates = {};
+    profiles.forEach(function(profile) {
+      var key = tcnProfileKey_(profile.fme);
+      if (!readStoredTcnProfile_(properties, profile.fme)) updates[key] = JSON.stringify(profile);
+    });
+    var count = Object.keys(updates).length;
+    if (count) properties.setProperties(updates);
+    return { count: count, kept: profiles.length - count };
   } finally {
     lock.releaseLock();
   }

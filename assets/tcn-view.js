@@ -1,6 +1,5 @@
-import {changeValidity, parseMonthlyRows, pmrSiteId} from "./pmr-data.js";
+import {changeValidity, monthLabel, pmrSiteId} from "./pmr-data.js";
 
-const PROFILE_STORAGE = "dmm_tcn_profiles_v1";
 const entryDelayMinutes = 5;
 const dateFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone:"Asia/Riyadh", day:"2-digit", month:"short", year:"numeric"
@@ -8,43 +7,6 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", {
 const timeFormat = new Intl.DateTimeFormat("en-US", {
   timeZone:"Asia/Riyadh", hour:"2-digit", minute:"2-digit", hour12:true
 });
-
-function profileKey(name) {
-  const normalized = name.trim().toLowerCase().replace(/\s+/g, " ");
-  return normalized === "nabeel" || normalized === "nabeel jaan" ? "fme:nabeel jaan" : `fme:${normalized}`;
-}
-
-function storedProfiles() {
-  try {
-    return JSON.parse(localStorage.getItem(PROFILE_STORAGE) || "{}") || {};
-  } catch {
-    return {};
-  }
-}
-
-function profileFor(name) {
-  const key = profileKey(name);
-  const isNabeel = key === "fme:nabeel jaan";
-  const phone = isNabeel ? "0508130494" : "";
-  const defaults = {
-    team:isNabeel ? "Nabeel Jaan" : name,
-    whatsapp:phone,
-    mobile:phone,
-    company:"MME",
-    operator:"STC"
-  };
-  return {...defaults, ...storedProfiles()[key]};
-}
-
-export function rememberTcnContacts(contacts) {
-  if (!contacts?.length) return;
-  const profiles = storedProfiles();
-  for (const {name, phone} of contacts) {
-    const key = profileKey(name);
-    profiles[key] = {whatsapp:phone, mobile:phone, ...profiles[key]};
-  }
-  localStorage.setItem(PROFILE_STORAGE, JSON.stringify(profiles));
-}
 
 export function getTcnEntry(now = Date.now()) {
   const timestamp = now + entryDelayMinutes * 60000;
@@ -69,162 +31,185 @@ export function formatTcnMessage(profile, siteId, changeId, entry) {
   ].join("\n");
 }
 
-export function createTcnView({esc, copyText, toast}) {
+async function fetchTcnProfile(endpoint, month, fme, signal) {
+  const url = new URL(endpoint);
+  url.search = new URLSearchParams({action:"tcnProfile", month, fme}).toString();
+  const response = await fetch(url, {cache:"no-store", signal});
+  if (!response.ok) throw new Error("Could not load the FME’s message profile.");
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.error || "Could not load the FME’s message profile.");
+  if (!Object.hasOwn(result.data || {}, "profile")) throw new Error("Update the Apps Script gateway to load Admin-managed FME profiles.");
+  return result.data.profile;
+}
+
+export function createTcnView({endpoint, esc, copyText, toast}) {
   let root;
   let context;
+  let grouped;
+  let profile = null;
+  let profileMessage = "";
+  let request;
   let search = "";
+  let tab = "approved";
 
   function stop() {
+    request?.abort();
     root = undefined;
   }
 
   function mount(container, next) {
-    if (next.month !== context?.month || next.fme !== context?.fme) search = "";
+    stop();
+    if (next.month !== context?.month || next.fme !== context?.fme) {
+      tab = "approved";
+      search = "";
+    }
     context = next;
     root = container;
-    const profile = profileFor(next.fme);
+    profile = null;
+    profileMessage = "";
+    if (!next.approvedSites) {
+      root.innerHTML = '<p class="tcn-empty">TCN approval data is unavailable for this month.</p>';
+      return;
+    }
+
+    const sites = [...new Set(next.rows.map((row) => row.siteId))].sort((a,b) => a.localeCompare(b));
+    grouped = {approved:[], missing:[]};
+    for (const siteId of sites) {
+      grouped[next.approvedSites.has(pmrSiteId(siteId)) ? "approved" : "missing"].push(siteId);
+    }
+    const tabs = [["approved", "Approved"], ["missing", "Not approved"]];
     root.innerHTML = `
       <div class="tcn-toolbar">
         <label class="field-group">Search Site ID
           <input type="search" class="text-field" data-tcn-search autocomplete="off" autocapitalize="characters" value="${esc(search)}">
         </label>
-        <div class="tcn-timing"><span>Proposed access time</span><strong data-tcn-entry></strong><span>Riyadh · ${entryDelayMinutes} minutes after copying</span></div>
       </div>
-      ${next.activeMonth ? profileMarkup(profile) : '<p class="pmr-status">TCN details are available for the current month.</p>'}
-      <p class="tcn-match-count" role="status"></p>
-      <div data-tcn-results></div>`;
+      <div class="pmr-queue-tabs tcn-tabs" role="tablist" aria-label="TCN approval">
+        ${tabs.map(([name, label]) => `<button type="button" role="tab" id="tcn-tab-${name}" data-tcn-tab="${name}"
+          aria-controls="tcn-results" aria-selected="${name === tab}" tabindex="${name === tab ? 0 : -1}">
+          <span>${label}</span><strong>${grouped[name].length}</strong></button>`).join("")}
+      </div>
+      <section id="tcn-results" role="tabpanel" aria-labelledby="tcn-tab-${tab}"></section>`;
 
     root.querySelector("[data-tcn-search]").addEventListener("input", (event) => {
       search = event.target.value;
       paintResults();
     });
-    if (next.activeMonth) {
-      root.querySelector("[data-tcn-profile]").addEventListener("submit", saveProfile);
-      root.querySelector("[data-tcn-roster]").addEventListener("submit", importContacts);
-    }
-    root.querySelector("[data-tcn-results]").addEventListener("click", copyMessage);
+    root.querySelectorAll("[data-tcn-tab]").forEach((button) => {
+      button.addEventListener("click", () => selectTab(button.dataset.tcnTab));
+      button.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const nextTab = event.key === "Home" ? "approved" : event.key === "End" ? "missing" :
+          tab === "approved" ? "missing" : "approved";
+        selectTab(nextTab);
+        root.querySelector(`[data-tcn-tab="${nextTab}"]`).focus();
+      });
+    });
+    root.querySelector("#tcn-results").addEventListener("click", handleResultAction);
+    if (next.activeMonth && grouped.approved.length) loadProfile();
+    else paintResults();
+  }
+
+  async function loadProfile() {
+    request = new AbortController();
+    const {signal} = request;
+    profileMessage = "Loading FME message details…";
     paintResults();
-  }
-
-  function profileMarkup(profile) {
-    const fields = [
-      ["team", "Team name", "text"],
-      ["whatsapp", "WhatsApp contact", "tel"],
-      ["mobile", "Mobile number", "tel"],
-      ["company", "Company", "text"],
-      ["operator", "Operator", "text"]
-    ];
-    const complete = Object.values(profile).every(Boolean);
-    return `<details class="tcn-profile">
-      <summary>FME message details${complete ? "" : " · contacts needed"}</summary>
-      <p class="pmr-device-note">Saved on this device. Importing a PMR workbook fills both contact fields where a number is listed.</p>
-      <form data-tcn-profile class="tcn-profile-form">
-        ${fields.map(([name, label, type]) => `<label class="field-group">${label}
-          <input class="text-field" type="${type}" name="${name}" value="${esc(profile[name])}" required maxlength="120">
-        </label>`).join("")}
-        <div class="tcn-profile-action"><button type="submit" class="button">Save details</button></div>
-      </form>
-      <form data-tcn-roster class="tcn-roster">
-        <label class="field-group">Import contacts from PMR workbook
-          <input class="pmr-file" type="file" name="roster" accept=".xlsx" required>
-        </label>
-        <button type="submit" class="button">Import contacts</button>
-      </form>
-    </details>`;
-  }
-
-  function saveProfile(event) {
-    event.preventDefault();
-    const details = Object.fromEntries([...new FormData(event.currentTarget)].map(([field, value]) => [field, value.trim()]));
-    if (Object.values(details).some((value) => !value)) return toast("Fill in all message details.", "error");
     try {
-      localStorage.setItem(PROFILE_STORAGE, JSON.stringify({...storedProfiles(), [profileKey(context.fme)]:details}));
-    } catch {
-      return toast("Could not save the message details on this device.", "error");
-    }
-    root.querySelector(".tcn-profile").open = false;
-    paintResults();
-    toast("FME message details saved");
-  }
-
-  async function importContacts(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const file = form.elements.namedItem("roster").files[0];
-    const button = event.submitter;
-    button.disabled = true;
-    try {
-      if (!file?.name.toLowerCase().endsWith(".xlsx")) throw new Error("Choose a PMR Excel workbook.");
-      const {readDbSheet} = await import("./workbook.js");
-      const {contacts} = parseMonthlyRows(await readDbSheet(file));
-      if (!contacts.length) throw new Error("No FME contact numbers were found on the DB sheet.");
-      rememberTcnContacts(contacts);
-      if (!root?.contains(form)) return;
-      mount(root, context);
-      toast(`${contacts.length} FME contacts saved on this device`);
+      const loaded = await fetchTcnProfile(endpoint, context.month, context.fme, signal);
+      if (signal.aborted) return;
+      profile = loaded;
+      profileMessage = profile ? "" : "Ask Admin to set up this FME’s message details.";
     } catch (error) {
-      toast(error.message, "error");
-    } finally {
-      button.disabled = false;
+      if (signal.aborted) return;
+      profileMessage = error.message;
     }
+    if (tab === "approved") paintResults();
+  }
+
+  function selectTab(next) {
+    tab = next;
+    root.querySelectorAll("[data-tcn-tab]").forEach((button) => {
+      const selected = button.dataset.tcnTab === tab;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    });
+    root.querySelector("#tcn-results").setAttribute("aria-labelledby", `tcn-tab-${tab}`);
+    paintResults();
   }
 
   function paintResults() {
-    const {rows, changesBySite, activeMonth} = context;
+    const results = root.querySelector("#tcn-results");
     const term = pmrSiteId(search);
-    const matches = rows.filter((row) => row.siteId.includes(term)).sort((a,b) => a.siteId.localeCompare(b.siteId));
-    root.querySelector(".tcn-match-count").textContent = `${matches.length} ${matches.length === 1 ? "site" : "sites"}`;
-    root.querySelector("[data-tcn-results]").innerHTML = matches.length
-      ? `<ul class="pmr-sites">${matches.map((row) => {
-        const changes = changesBySite.get(pmrSiteId(row.siteId)) || [];
-        return `<li class="pmr-site"><strong class="pmr-site-id">${esc(row.siteId)}</strong>
-          ${changes.length ? changes.map((change) => changeRow(row.siteId, change)).join("")
-            : activeMonth ? '<p class="pmr-no-change">No approved TCN</p>' : ""}</li>`;
-      }).join("")}</ul>`
-      : '<p class="pmr-empty">No matching Site ID.</p>';
+    const matches = grouped[tab].filter((siteId) => pmrSiteId(siteId).includes(term));
+    const rowLabel = matches.length === 1 ? "site" : "sites";
+    const count = search ? `${matches.length} matching ${rowLabel}` : `${matches.length} ${rowLabel}`;
+    const missingCount = grouped.missing.length;
+    const copyLabel = missingCount === 1 ? "Copy Site ID" : `Copy all ${missingCount} sites`;
+    const copyList = tab === "missing" && missingCount
+      ? `<button type="button" class="button" data-tcn-copy-list>${copyLabel}</button>` : "";
+    results.innerHTML = `
+      <div class="tcn-list-heading">
+        <p class="tcn-match-count" role="status">${count}</p>
+        ${copyList}
+      </div>
+      ${tab === "approved" && profileMessage ? `<p class="tcn-note" role="status">${esc(profileMessage)}</p>` : ""}
+      ${matches.length ? `<ul class="tcn-sites${tab === "missing" ? " tcn-sites-missing" : ""}">${matches.map(siteRow).join("")}</ul>`
+        : '<p class="tcn-empty">No sites in this view.</p>'}`;
     refreshTime();
+  }
+
+  function siteRow(siteId) {
+    const changes = tab === "approved" ? context.changesBySite.get(pmrSiteId(siteId)) || [] : [];
+    return `<li class="tcn-site"><strong class="pmr-site-id">${esc(siteId)}</strong>
+      ${changes.map((change) => changeRow(siteId, change)).join("")}
+    </li>`;
   }
 
   function changeRow(siteId, change) {
     const {status, range} = changeValidity(change);
-    return `<div class="pmr-change tcn-record">
-      <div><span class="pmr-change-label">TCN Number</span><strong>${esc(change.changeId)}</strong></div>
-      <button type="button" class="button primary" data-tcn-copy="${esc(change.changeId)}" data-tcn-site="${esc(siteId)}"
-        data-start="${Number(change.start)}" data-end="${Number(change.end)}" disabled>Copy message</button>
-      <p><span data-tcn-validity data-validity="${status}">${status}</span> ${esc(range)}</p>
-      <p data-tcn-copy-note hidden></p>
+    return `<div class="tcn-record">
+      <div class="tcn-record-title"><strong>${esc(change.changeId)}</strong><span data-tcn-validity data-validity="${status}">${status}</span></div>
+      <p class="tcn-validity-window">${esc(range)}</p>
+      <div class="tcn-record-actions">
+        <p data-tcn-access></p>
+        <button type="button" class="button primary" data-tcn-copy="${esc(change.changeId)}" data-tcn-site="${esc(siteId)}"
+          data-start="${Number(change.start)}" data-end="${Number(change.end)}" disabled>Copy message</button>
+      </div>
     </div>`;
   }
 
   function refreshTime(now = Date.now()) {
     if (!root) return;
     const entry = getTcnEntry(now);
-    root.querySelector("[data-tcn-entry]").textContent = `${entry.date}, ${entry.time}`;
-    const profileReady = Object.values(profileFor(context.fme)).every(Boolean);
     root.querySelectorAll("[data-tcn-copy]").forEach((button) => {
       const start = Number(button.dataset.start);
       const end = Number(button.dataset.end);
       const record = button.closest(".tcn-record");
       const badge = record.querySelector("[data-tcn-validity]");
-      const validity = changeValidity({start, end}, now).status;
+      const validity = now < start ? "Upcoming" : now > end ? "Expired" : "Valid now";
       badge.textContent = validity;
       badge.dataset.validity = validity;
       const entryValid = entry.timestamp >= start && entry.timestamp <= end;
-      button.disabled = !profileReady || !entryValid;
-      const note = record.querySelector("[data-tcn-copy-note]");
-      note.textContent = !entryValid ? "Proposed access is outside this TCN’s validity." : !profileReady ? "Save the FME’s message details to copy." : "";
-      note.hidden = !note.textContent;
+      button.disabled = !profile || !entryValid;
+      const label = record.querySelector("[data-tcn-access]");
+      label.textContent = entryValid ? `Access at ${entry.time}` : "Proposed access outside validity";
     });
   }
 
-  function copyMessage(event) {
-    const button = event.target.closest("[data-tcn-copy]");
+  function handleResultAction(event) {
+    const button = event.target.closest("button");
     if (!button || button.disabled) return;
+    if (button.hasAttribute("data-tcn-copy-list")) {
+      const message = [`TCN not approved | ${monthLabel(context.month)} | ${context.fme}`, "", ...grouped.missing].join("\n");
+      return copyText(message, grouped.missing.length === 1 ? "Site ID copied" : `${grouped.missing.length} Site IDs copied`);
+    }
+    if (!button.dataset.tcnCopy) return;
     const now = Date.now();
     refreshTime(now);
-    if (button.disabled) return toast("Check the access time and FME contact details.", "error");
+    if (button.disabled) return toast("Check the access time and FME message details.", "error");
     const entry = getTcnEntry(now);
-    const profile = profileFor(context.fme);
     copyText(formatTcnMessage(profile, button.dataset.tcnSite, button.dataset.tcnCopy, entry), `TCN message copied · ${entry.time} Riyadh`);
   }
 

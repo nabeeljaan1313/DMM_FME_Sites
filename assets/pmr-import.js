@@ -1,4 +1,3 @@
-import {rememberTcnContacts} from "./tcn-view.js";
 import {parseCSV} from "./csv.js";
 import {currentPmrMonth, monthLabel, parseChangeRows, parseMonthlyRows} from "./pmr-data.js";
 
@@ -20,7 +19,7 @@ export async function fetchPmr(endpoint, action, month, signal) {
 const imports = [
   {
     title:"PMR assignments", extension:".xlsx", field:"assignments", version:"version", action:"publishPmrMonth", schema:2,
-    help:"Select the Excel workbook containing DB. Contact numbers are saved on this device for TCN messages.",
+    help:"Select the Excel workbook containing the DB tab.",
     async parse(file) {
       const {readDbSheet} = await import("./workbook.js");
       return parseMonthlyRows(await readDbSheet(file));
@@ -105,11 +104,6 @@ export function mountPmrImports(container, {endpoint, esc, apiPost, getToken, on
             if (isCurrent()) {
               fileField.value = "";
               result.textContent = `Published ${saved.count} for ${monthLabel(month)}.`;
-              try {
-                rememberTcnContacts(preview.contacts);
-              } catch {
-                result.textContent += " This device could not save the FME contacts.";
-              }
             }
           } catch (error) {
             if (isCurrent()) {

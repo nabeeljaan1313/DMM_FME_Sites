@@ -41,7 +41,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
   let category = "";
   let perDay = 3;
   const expanded = new Set();
-  const tcn = createTcnView({esc, copyText, toast});
+  const tcn = createTcnView({endpoint, esc, copyText, toast});
   let tcnMode = false;
   let queue;
   let pendingDelete;
@@ -233,14 +233,13 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
       }
     }
 
-    if (tcnMode) {
-      tcn.mount(list, {month, fme:names.get(fme), rows, changesBySite, activeMonth});
-      return;
-    }
-
     const approvedSites = Array.isArray(data.approvedTcnSites)
       ? new Set(data.approvedTcnSites.map(pmrSiteId))
       : activeMonth ? new Set(changesBySite.keys()) : null;
+    if (tcnMode) {
+      tcn.mount(list, {month, fme:names.get(fme), rows, changesBySite, activeMonth, approvedSites});
+      return;
+    }
     const withoutTcn = approvedSites ? rows.filter((row) => !approvedSites.has(row.siteId)).length : null;
     queue = {
       remaining:shown.filter((row) => !row.complete),

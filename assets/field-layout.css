@@ -258,77 +258,180 @@
 .tcn-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "controls" "sites";
   gap: 12px;
 }
 
-.tcn-toolbar,
-.tcn-roster {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 10px 16px;
+.tcn-toolbar {
+  margin-bottom: 12px;
 }
 
-.tcn-timing {
-  display: grid;
-  gap: 2px;
-  color: var(--muted);
-  font-size: .75rem;
-}
-
-.tcn-timing strong {
-  color: var(--text);
-  font-size: .9rem;
-}
-
-.tcn-profile {
-  margin: 14px 0;
-  padding: 0 10px;
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-}
-
-.tcn-profile > summary {
-  padding: 12px 0;
-  cursor: pointer;
-  font-weight: 650;
-}
-
-.tcn-profile-form {
+.tcn-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
 }
 
-.tcn-profile-action {
+.tcn-tabs button {
   display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: 650 .85rem/1.25 var(--font);
+  cursor: pointer;
+}
+
+.tcn-tabs button[aria-selected="true"] {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.tcn-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tcn-tabs strong {
+  font: 700 .75rem var(--mono);
+}
+
+.tcn-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 8px 0;
+}
+
+.tcn-match-count,
+.tcn-note,
+.tcn-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: .86rem;
+}
+
+.tcn-note {
+  margin: 6px 0 10px;
+}
+
+.tcn-sites {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tcn-site {
+  min-width: 0;
+  padding: 11px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.tcn-sites-missing {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
+  column-gap: 12px;
+}
+
+.tcn-sites-missing .tcn-site {
+  padding: 8px 0;
+}
+
+.tcn-record {
+  margin-top: 6px;
+}
+
+.tcn-record + .tcn-record {
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-soft);
+}
+
+.tcn-record-title,
+.tcn-record-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.tcn-record-title > strong {
+  overflow-wrap: anywhere;
+  font: 650 .83rem var(--mono);
+}
+
+.tcn-record-title [data-tcn-validity] {
+  color: var(--muted);
+  font-size: .77rem;
+  font-weight: 700;
+}
+
+.tcn-record-title [data-validity="Valid now"] {
+  color: #176249;
+}
+
+.tcn-record-title [data-validity="Expired"] {
+  color: #96204a;
+}
+
+.tcn-record-actions {
+  justify-content: space-between;
+}
+
+.tcn-record-actions p,
+.tcn-validity-window {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: .78rem;
+}
+
+.tcn-profile-form,
+.tcn-roster {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
   align-items: end;
 }
 
-.tcn-roster {
-  padding: 12px 0;
+.tcn-fme-field,
+.tcn-roster p {
+  grid-column: 1 / -1;
 }
 
-.tcn-roster > label,
-.tcn-profile-form > label {
+.tcn-profile-form .select-field {
   min-width: 0;
 }
 
-.tcn-match-count {
-  margin: 10px 0;
-  color: var(--muted);
-  font-size: .85rem;
+.tcn-roster {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.tcn-admin-status {
+  margin: 8px 0 0;
+}
+
+.tcn-admin-status:empty {
+  display: none;
 }
 
 @media (max-width: 520px) {
-  .tcn-toolbar,
   .tcn-roster,
   .tcn-profile-form {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .tcn-timing {
-    padding: 6px 0;
   }
 
   .pmr-modes button {

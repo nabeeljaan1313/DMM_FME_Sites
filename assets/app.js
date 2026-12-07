@@ -1,3 +1,4 @@
+import {mountTcnAdmin} from "./tcn-admin.js";
 import {mountSiteAdmin} from "./site-admin.js";
 import {createPlanner} from "./planner.js";
 import {mountPmrImports} from "./pmr-import.js";
@@ -519,14 +520,17 @@ function renderAdminWorkspace() {
   const view = $("view-admin");
   view.innerHTML = `<div class="section-intro"><div><h2>Manage sites</h2><p>Update the field directory, coordinates and photography rules.</p></div><div class="section-actions"><button class="button" id="adminRefresh">${ICONS.refresh} Refresh</button><button class="button danger" id="adminLogout">Lock</button></div></div>
     <details class="panel pmr-admin"><summary>Monthly PMR uploads</summary><div class="panel-body" id="pmrImports"></div></details>
+    <details class="panel pmr-admin" id="tcnProfiles"><summary>TCN message profiles</summary><div class="panel-body"></div></details>
     <div id="directoryAdmin"></div>`;
   const getToken = () => state.adminToken;
+  const adminRequest = (action, payload) => apiPost(action, {...payload, token:getToken()});
   mountPmrImports($("pmrImports"), {endpoint:CONFIG.ADMIN_API_URL, esc, apiPost, getToken, onAuthError:handleAdminError});
+  mountTcnAdmin($("tcnProfiles"), {request:adminRequest, esc, onError:handleAdminError});
   state.adminDirectory = mountSiteAdmin($("directoryAdmin"), {
     esc, icons:ICONS, key, toast, onError:handleAdminError,
     getSites:() => state.directorySites,
     reloadSites:() => loadData({silent:true, background:true}),
-    request:(action, payload) => apiPost(action, {...payload, token:getToken()})
+    request:adminRequest
   });
   $("adminLogout").addEventListener("click", () => {
     state.adminToken = "";
