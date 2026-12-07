@@ -162,5 +162,5 @@ export function parseChangeRows(rows, month) {
 
 export function changeValidity(change, now = Date.now()) {
   const status = now < change.start ? "Upcoming" : now > change.end ? "Expired" : "Valid now";
-  return { status, range: `${dateFormat.format(change.start)} – ${dateFormat.format(change.end)} (Riyadh)` };
+  return { status, range: `${dateFormat.format(change.start)} – ${dateFormat.format(change.end)}` };
 }

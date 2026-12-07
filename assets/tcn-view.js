@@ -191,7 +191,7 @@ export function createTcnView({endpoint, esc, siteById, copyText, toast}) {
       <div class="tcn-record-title"><strong>${esc(change.changeId)}</strong><span data-tcn-validity data-validity="${status}">${status}</span></div>
       <p class="tcn-validity-window">${esc(range)}</p>
       <div class="tcn-record-actions">
-        <button type="button" class="button primary" data-tcn-copy="${esc(change.changeId)}" data-tcn-site="${esc(siteId)}"
+        <button type="button" class="button primary tcn-copy-message" data-tcn-copy="${esc(change.changeId)}" data-tcn-site="${esc(siteId)}"
           data-start="${Number(change.start)}" data-end="${Number(change.end)}" disabled>Copy message</button>
       </div>
     </div>`;
@@ -210,6 +210,8 @@ export function createTcnView({endpoint, esc, siteById, copyText, toast}) {
       badge.dataset.validity = validity;
       const entryValid = entry.timestamp >= start && entry.timestamp <= end;
       button.disabled = !profile || !entryValid;
+      button.title = !entryValid ? "The entry time falls outside this TCN’s validity" :
+        !profile ? "FME message details are required" : "";
     });
   }
 

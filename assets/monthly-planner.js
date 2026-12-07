@@ -130,8 +130,13 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
       list.addEventListener("toggle", (event) => {
         const section = event.target;
         if (!list.contains(section) || !section.matches("[data-pmr-group]")) return;
-        if (section.open) expanded.add(section.dataset.pmrGroup);
-        else expanded.delete(section.dataset.pmrGroup);
+        if (section.open) {
+          expanded.add(section.dataset.pmrGroup);
+          if (!section.querySelector("[data-queue-body]").firstElementChild) renderQueueSection(section);
+        } else {
+          expanded.delete(section.dataset.pmrGroup);
+          section.querySelector("[data-queue-body]").replaceChildren();
+        }
       }, true);
     }
 
@@ -196,7 +201,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     }
   }
 
-  function paint() {
+  function paint({keepMapView = false} = {}) {
     const select = field("fme");
     const tools = root.querySelector(".pmr-assignment-tools");
     const names = new Map(data?.assignments.map((row) => [fmeKey(row.fme), row.fme]));
@@ -249,13 +254,15 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
       approvedSites,
       changesBySite
     };
+    status(`${monthLabel(month)} · ${rows.length} ${rows.length === 1 ? "PMR" : "PMRs"}`);
     paintQueue();
-    renderPlan(queue.remaining.map((row) => ({...row, category:category || pmrCategoriesFor(row)[0], woType:pmrTypeLabel(row)})), perDay, "monthly");
+    renderPlan(queue.remaining.map((row) => ({...row, category:category || pmrCategoriesFor(row)[0], woType:pmrTypeLabel(row)})),
+      perDay, "monthly", {keepMapView});
   }
 
   function paintQueue() {
     if (!queue) return;
-    const {remaining, completed, total, withoutTcn, approvedSites, changesBySite} = queue;
+    const {remaining, completed, total, withoutTcn} = queue;
     const tabs = [["remaining", "Remaining PMR", remaining], ["completed", "Completed PMR", completed]];
     list.innerHTML = `
       <div class="pmr-queue-header">
@@ -266,13 +273,22 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
       </div>
       <div class="pmr-queue-groups">
         ${tabs.map(([name, label, rows]) => `<details class="pmr-queue-group" data-pmr-group="${name}"${expanded.has(name) ? " open" : ""}>
-          <summary><span>${label}</span><strong>${rows.length}</strong></summary>
-          ${rows.length ? `<ul class="pmr-sites${name === "completed" ? " pmr-completed-sites" : ""}">${rows.map((row) =>
-            name === "completed" ? completedRow(row) : siteRow(row, changesBySite.get(row.siteId),
-              approvedSites && !approvedSites.has(row.siteId))).join("")}</ul>`
-            : `<p class="pmr-empty">No ${name} sites in this view.</p>`}
+          <summary><span>${label}</span><strong aria-label="${rows.length} sites">${rows.length}</strong></summary>
+          <div class="pmr-queue-body" data-queue-body></div>
         </details>`).join("")}
       </div>`;
+    list.querySelectorAll("[data-pmr-group][open]").forEach(renderQueueSection);
+  }
+
+  function renderQueueSection(section) {
+    const key = section.dataset.pmrGroup;
+    const rows = queue[key];
+    const {changesBySite, approvedSites} = queue;
+    section.querySelector("[data-queue-body]").innerHTML = rows.length
+      ? `<ul class="pmr-sites${key === "completed" ? " pmr-completed-sites" : ""}">${rows.map((row) =>
+        key === "completed" ? completedRow(row) : siteRow(row, changesBySite.get(row.siteId),
+          approvedSites && !approvedSites.has(row.siteId))).join("")}</ul>`
+      : `<p class="pmr-empty">No ${key} sites in this view.</p>`;
   }
 
   function completedRow(row) {
@@ -298,7 +314,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
           ${site?.hasCoords ? "" : '<span class="pmr-tag">No coordinates</span>'}
         </div></div>
         <div class="pmr-site-actions">
-          <button type="button" class="button" data-progress="${id}" data-complete="true" aria-label="Complete ${id}">Complete</button>
+          <button type="button" class="button primary" data-progress="${id}" data-complete="true" aria-label="Complete ${id}">Complete</button>
         </div>
       </div>
       ${restriction?.reason ? `<p class="pmr-restriction">${esc(restriction.reason)}</p>` : ""}
@@ -366,13 +382,22 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     }
     const siteId = button.dataset.progress;
     if (!siteId) return;
-    const progress = localProgress(month, fme);
     const complete = button.dataset.complete === "true";
-    progress.completion[siteId] = complete;
-    if (!saveProgress(progress)) return;
-    paint();
-    list.querySelector(`[data-pmr-group="${complete ? "remaining" : "completed"}"] summary`)?.focus({preventScroll:true});
-    toast(`${siteId} ${complete ? "completed" : "restored"}`);
+    if (setCompletion(siteId, complete)) {
+      list.querySelector(`[data-pmr-group="${complete ? "remaining" : "completed"}"] summary`)?.focus({preventScroll:true});
+    }
+  }
+
+  function setCompletion(siteId, complete, options) {
+    const activeRows = queue?.[complete ? "remaining" : "completed"];
+    const id = activeRows?.find((row) => pmrSiteId(row.siteId) === pmrSiteId(siteId))?.siteId;
+    if (!root || tcnMode || !id) return false;
+    const progress = localProgress(month, fme);
+    progress.completion[id] = complete;
+    if (!saveProgress(progress)) return false;
+    paint(options);
+    toast(`${id} ${complete ? "completed" : "restored"}`);
+    return true;
   }
 
   function deleteSite(target) {
@@ -387,5 +412,9 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
     toast(`${target.siteId} removed from your plan`);
   }
 
-  return {mount, stop, refreshSites:() => { if (root && data) paint(); }};
+  return {
+    mount, stop,
+    completeFromMap:(siteId) => setCompletion(siteId, true, {keepMapView:true}),
+    refreshSites:() => { if (root && data) paint(); }
+  };
 }

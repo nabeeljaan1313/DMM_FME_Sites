@@ -212,7 +212,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     }, {enableHighAccuracy:true, timeout:12000, maximumAge:15000});
   }
 
-  function renderPlan(rows, perDay, planMode) {
+  function renderPlan(rows, perDay, planMode, {keepMapView = false} = {}) {
     sourceRows = rows;
     sitesPerDay = perDay;
     const missing = [];
@@ -243,10 +243,32 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
         copyText(dayText(days[index], index), "Day plan copied");
       });
     });
-    drawMap();
+    drawMap({keepMapView});
   }
 
-  function drawMap() {
+  function popupContent(site, day, stop) {
+    const content = document.createElement("div");
+    content.className = "pmr-map-popup";
+    content.innerHTML = `
+      <strong class="pmr-popup-site">${esc(site.siteId)}</strong>
+      ${site.woType ? `<p class="pmr-popup-type">${esc(site.woType)}</p>` : ""}
+      <p class="pmr-popup-stop">Day ${day} · Stop ${stop}</p>
+      ${site.restriction ? `<p class="pmr-popup-warning"><strong>No photography</strong><br>${esc(site.restriction.reason)}</p>` : ""}
+      <div class="pmr-popup-actions">
+        ${mode === "monthly" ? `<button type="button" class="button primary" data-map-complete>Complete PMR</button>` : ""}
+        <a href="${mapsUrl(site)}" target="_blank" rel="noopener">Open in Google Maps</a>
+      </div>`;
+    content.querySelector("[data-map-complete]")?.addEventListener("click", () => {
+      if (monthly.completeFromMap(site.siteId)) {
+        const plannerMap = element("plannerMap");
+        if (map) plannerMap.focus({preventScroll:true});
+        else element("plannerControls").querySelector('[name="fme"]')?.focus({preventScroll:true});
+      }
+    });
+    return content;
+  }
+
+  function drawMap({keepMapView = false} = {}) {
     const canvas = element("plannerMap");
     if (!canvas || typeof L === "undefined") {
       if (canvas) canvas.textContent = "Map service is unavailable.";
@@ -256,6 +278,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       canvas.innerHTML = '<div class="map-placeholder"><div><strong>No sites to map</strong><span>Sites with coordinates will appear here.</span></div></div>';
       return;
     }
+    const hadMap = Boolean(map);
     if (!map) {
       canvas.replaceChildren();
       map = baseMap("plannerMap");
@@ -280,9 +303,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
           permanent:true, direction:"right", offset:[category === "sceco" ? 22 : 11,0],
           className:site.restriction ? "pmr-map-id pmr-map-id-restricted" : "pmr-map-id"
         })
-        .bindPopup(`<strong>${esc(site.siteId)}</strong><br>${site.woType ? `${esc(site.woType)}<br>` : ""}Day ${index + 1} · Stop ${stopIndex + 1}
-          ${site.restriction ? `<br><strong>No photography</strong><br>${esc(site.restriction.reason)}` : ""}
-          <br><a href="${mapsUrl(site)}" target="_blank" rel="noopener">Open in Google Maps</a>`);
+        .bindPopup(() => popupContent(site, index + 1, stopIndex + 1), {maxWidth:260, maxHeight:236, autoPanPadding:[14,14]});
       bounds.push(position);
     }));
 
@@ -298,7 +319,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       bounds.push(position);
     }
     if (bounds.length) {
-      map.fitBounds(bounds, {padding:[32,32], maxZoom:16});
+      if (!keepMapView || !hadMap) map.fitBounds(bounds, {padding:[32,32], maxZoom:16});
       placeMapLabels(canvas);
     } else {
       map.remove();
