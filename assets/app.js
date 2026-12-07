@@ -484,43 +484,98 @@ function haversine(a,b) {
 }
 function formatDistance(meters) { return meters < 1000 ? `${Math.round(meters)} m` : `${(meters/1000).toFixed(2)} km`; }
 
+let nearbyLocationRequest;
+
+function getNearbyLocation() {
+  if (!navigator.geolocation) return Promise.reject(new Error("Location is not available on this device."));
+  if (!nearbyLocationRequest) {
+    nearbyLocationRequest = new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        ({coords}) => resolve({latitude:coords.latitude, longitude:coords.longitude}),
+        (error) => reject(new Error(error.code === 1 ? "Allow location access in your browser to see your position." :
+          "Could not get your current location.")),
+        {enableHighAccuracy:true, timeout:12000, maximumAge:15000}
+      );
+    }).finally(() => { nearbyLocationRequest = undefined; });
+  }
+  return nearbyLocationRequest;
+}
+
 function renderNearby() {
   const view = $("view-nearby");
   if (state.nearbyMap) { state.nearbyMap.remove(); state.nearbyMap = null; }
   view.innerHTML = `<div class="section-intro"><div><h2>Find nearby sites</h2><p>Search around a Site ID, coordinates, Google Maps link or your current location.</p></div></div>
     <div class="split-layout"><section class="panel"><div class="panel-body control-stack">
-      <div class="field-group"><label>Site ID or coordinates <span class="field-hint">Reference point</span></label><div class="coordinate-input"><input class="text-field" id="nearbyCoordinate" placeholder="PKU006 or 26.4207, 50.0888"><button class="icon-button" id="useLocation" title="Use my current location" aria-label="Use my current location">${ICONS.locate}</button></div></div>
+      <div class="field-group"><label for="nearbyCoordinate">Site ID or coordinates <span class="field-hint">Reference point</span></label><div class="coordinate-input"><input class="text-field" id="nearbyCoordinate" placeholder="PKU006 or 26.4207, 50.0888"><button class="icon-button" id="useLocation" title="Use my current location" aria-label="Use my current location">${ICONS.locate}</button></div></div>
       <div class="field-group"><label>Search radius</label><div class="radius-grid" id="radiusOptions">${[500,1000,2000,3000,5000,10000].map((radius) => `<button class="radius-option ${radius===3000?"active":""}" data-radius="${radius}">${radius<1000?`${radius} m`:`${radius/1000} km`}</button>`).join("")}</div></div>
       <button class="button primary" id="nearbySearch">${ICONS.search} Find nearby sites</button>
+      <p class="nearby-location-status" id="nearbyLocationStatus" role="status" hidden></p>
       <div id="nearbySummary">${emptyMarkup("Choose a reference point","Enter a Site ID, paste coordinates, or use your phone location.")}</div>
     </div></section>
     <section class="panel map-panel" id="nearbyMapShell"><div class="map-toolbar"><div><strong>Radius map</strong><span id="nearbyMapMeta">Waiting for a location</span></div><div class="map-toolbar-actions"><button class="button ghost fullscreen-button" data-fullscreen-map="nearbyMapShell" data-map-kind="nearby" title="Open map fullscreen" aria-label="Open nearby map fullscreen">${ICONS.fullscreen}</button><button class="button ghost" id="copyNearby" disabled>${ICONS.copy} Copy list</button></div></div><div class="map-canvas" id="nearbyMap"><div class="map-placeholder"><div>${ICONS.locate}<strong>Set a search center</strong><span>Your radius and nearby sites will appear here.</span></div></div></div></section></div>
     <div class="map-results" id="nearbyResults"></div>`;
   view.querySelectorAll("[data-radius]").forEach((button) => button.addEventListener("click", () => { view.querySelectorAll("[data-radius]").forEach((b) => b.classList.remove("active")); button.classList.add("active"); }));
-  $("nearbySearch").addEventListener("click", runNearbySearch);
-  $("nearbyCoordinate").addEventListener("keydown", (e) => { if (e.key === "Enter") runNearbySearch(); });
-  $("useLocation").addEventListener("click", () => {
-    if (!navigator.geolocation) return toast("Location is not available on this device","error");
-    $("useLocation").disabled = true;
-    navigator.geolocation.getCurrentPosition((pos) => { $("nearbyCoordinate").value = `${pos.coords.latitude.toFixed(6)}, ${pos.coords.longitude.toFixed(6)}`; $("useLocation").disabled = false; runNearbySearch(); }, () => { $("useLocation").disabled = false; toast("Location permission was not granted","error"); }, {enableHighAccuracy:true,timeout:12000});
+  $("nearbySearch").addEventListener("click", () => runNearbySearch());
+  $("nearbyCoordinate").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") runNearbySearch();
+  });
+  $("useLocation").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const input = $("nearbyCoordinate");
+    const previousInput = input.value;
+    const activeMap = state.nearbyMap;
+    const searchStillCurrent = () => button.isConnected && state.route === "nearby" &&
+      state.nearbyMap === activeMap && input.value === previousInput;
+    button.disabled = true;
+    try {
+      const position = await getNearbyLocation();
+      if (!searchStillCurrent()) return;
+      input.value = `${position.latitude.toFixed(6)}, ${position.longitude.toFixed(6)}`;
+      runNearbySearch(position);
+    } catch (error) {
+      if (searchStillCurrent()) toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
   });
 }
 
-function runNearbySearch() {
+function runNearbySearch(currentLocation = null) {
   const raw = norm($("nearbyCoordinate").value);
-  const referenceSite = siteById(raw);
-  const center = referenceSite?.hasCoords ? {latitude:referenceSite.latitude,longitude:referenceSite.longitude} : parseCoordinates(raw);
+  const referenceSite = currentLocation ? null : siteById(raw);
+  const center = currentLocation || (referenceSite?.hasCoords
+    ? {latitude:referenceSite.latitude, longitude:referenceSite.longitude}
+    : parseCoordinates(raw));
   if (!center) return toast("Enter a valid Site ID, coordinates or Google Maps link","error");
-  const centerLabel = referenceSite ? `Site ${referenceSite.siteId}` : "Search center";
+  const centerLabel = currentLocation ? "Your location" : referenceSite ? `Site ${referenceSite.siteId}` : "Search center";
   const radius = Number(document.querySelector(".radius-option.active")?.dataset.radius || 3000);
   const results = state.sites.filter((site) => site.hasCoords && site.siteId !== referenceSite?.siteId).map((site) => ({...site,distance:haversine(center,site)})).filter((site) => site.distance <= radius).sort((a,b) => a.distance-b.distance);
   $("nearbySummary").innerHTML = `<div class="planner-stats"><div class="compact-stat"><strong>${results.length}</strong><span>Sites found</span></div><div class="compact-stat"><strong>${results.length?formatDistance(results[0].distance):"—"}</strong><span>Nearest</span></div></div>${results.length ? `${fmeLegendMarkup(results)}<div class="attention-list">${results.slice(0,4).map((site) => `<button class="attention-item" data-open-nearby="${esc(site.siteId)}" style="width:100%;text-align:left;cursor:pointer"><span class="fme-dot" style="background:${fmeColor(site)}"></span><span><strong>${esc(site.siteId)} · ${formatDistance(site.distance)}</strong><span>${esc(displayFme(site))}</span></span></button>`).join("")}</div>` : '<div class="warning-box">No sites were found in this radius. Try 5 km or 10 km.</div>'}`;
   $("nearbySummary").querySelectorAll("[data-open-nearby]").forEach((button) => button.addEventListener("click", () => openSiteDetail(button.dataset.openNearby)));
   $("nearbyResults").innerHTML = results.map((site) => `<article class="nearby-row" style="border-left:5px solid ${fmeColor(site)}"><div class="distance">${formatDistance(site.distance)}</div><div><strong class="site-id">${esc(site.siteId)}</strong><small>${esc(displayFme(site))} · ${esc(site.powerOwner || "No power owner")}${site.restriction?" · NO PHOTO":""}</small></div><a class="mini-button" href="${mapsUrl(site)}" target="_blank" rel="noopener">${ICONS.map}</a></article>`).join("");
-  $("nearbyMapMeta").textContent = `${results.length} sites near ${centerLabel} · ${formatDistance(radius)}`;
+  $("nearbyMapMeta").textContent = `${results.length} ${results.length === 1 ? "site" : "sites"} near ${centerLabel} · ${formatDistance(radius)}`;
   $("copyNearby").disabled = !results.length;
   $("copyNearby").onclick = () => copyText(results.map((site,i) => `${i+1}. ${site.siteId} — ${formatDistance(site.distance)} — ${displayFme(site)}`).join("\n"),"Nearby list copied");
-  drawNearbyMap(center,radius,results,centerLabel);
+  const locationStatus = $("nearbyLocationStatus");
+  locationStatus.hidden = true;
+  const {map, bounds} = drawNearbyMap(center, radius, results, centerLabel, currentLocation);
+  if (referenceSite?.hasCoords) showNearbyLocation(map, bounds, center, centerLabel, locationStatus);
+}
+
+async function showNearbyLocation(map, bounds, center, centerLabel, locationStatus) {
+  let position;
+  try {
+    position = await getNearbyLocation();
+  } catch (error) {
+    if (state.route === "nearby" && state.nearbyMap === map) {
+      locationStatus.textContent = error.message;
+      locationStatus.hidden = false;
+    }
+    return;
+  }
+  if (state.route !== "nearby" || state.nearbyMap !== map) return;
+  addNearbyLocationMarker(map, position, center, centerLabel);
+  map.fitBounds([...bounds, [position.latitude, position.longitude]], {padding:[52,36], maxZoom:16});
 }
 
 function baseMap(elementId) {
@@ -544,12 +599,16 @@ function fmeLegendMarkup(results) {
   return `<div class="fme-legend"><strong>FME colors</strong><div>${[...groups].map(([name,color]) => `<span><i style="background:${color}"></i>${esc(name)}</span>`).join("")}</div></div>`;
 }
 
-function drawNearbyMap(center,radius,results,centerLabel="Search center") {
+function drawNearbyMap(center, radius, results, centerLabel, currentLocation) {
   if (state.nearbyMap) state.nearbyMap.remove();
   $("nearbyMap").innerHTML = "";
   state.nearbyMap = baseMap("nearbyMap");
   L.circle([center.latitude,center.longitude],{radius,color:"#4f008c",weight:2,dashArray:"7 7",fillColor:"#4f008c",fillOpacity:.07}).addTo(state.nearbyMap);
-  L.circleMarker([center.latitude,center.longitude],{radius:9,color:"#fff",weight:3,fillColor:"#4f008c",fillOpacity:1}).addTo(state.nearbyMap).bindPopup(`<b>${esc(centerLabel)}</b><br>Reference point`).bindTooltip(esc(centerLabel),{permanent:true,direction:"bottom",offset:[0,10],className:"origin-map-label"});
+  if (currentLocation) {
+    addNearbyLocationMarker(state.nearbyMap, currentLocation);
+  } else {
+    L.circleMarker([center.latitude,center.longitude],{radius:9,color:"#fff",weight:3,fillColor:"#4f008c",fillOpacity:1}).addTo(state.nearbyMap).bindPopup(`<b>${esc(centerLabel)}</b><br>Reference point`).bindTooltip(esc(centerLabel),{permanent:true,direction:"bottom",offset:[0,10],className:"origin-map-label"});
+  }
   const bounds = [[center.latitude,center.longitude]];
   results.forEach((site) => {
     const color = fmeColor(site);
@@ -557,6 +616,19 @@ function drawNearbyMap(center,radius,results,centerLabel="Search center") {
     bounds.push([site.latitude,site.longitude]);
   });
   state.nearbyMap.fitBounds(bounds,{padding:[28,28],maxZoom:16});
+  return {map:state.nearbyMap, bounds};
+}
+
+function addNearbyLocationMarker(map, position, center, centerLabel) {
+  const icon = L.divIcon({
+    className:"planner-user-icon nearby-user-icon", html:"<span></span>",
+    iconSize:[22,22], iconAnchor:[11,11]
+  });
+  const distance = center ? `<br>${formatDistance(haversine(position, center))} from ${esc(centerLabel)}` : "";
+  L.marker([position.latitude, position.longitude], {icon, title:"Your location", zIndexOffset:1000})
+    .bindPopup(`<strong>Your location</strong>${distance}`)
+    .bindTooltip("Your location", {permanent:true, direction:"top", offset:[0,-12], className:"user-map-label nearby-user-label"})
+    .addTo(map);
 }
 
 async function apiPost(action,payload={}) {
