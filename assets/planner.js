@@ -97,9 +97,13 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
         <div class="pmr-modes" aria-label="Planner mode">
           <button type="button" data-planner-mode="monthly" aria-pressed="${mode === "monthly"}">Monthly plan</button>
           <button type="button" data-planner-mode="manual" aria-pressed="${mode === "manual"}">Manual route</button>
+          <button type="button" data-planner-mode="tcn" aria-pressed="${mode === "tcn"}">TCN</button>
         </div>
       </div>
-      <div class="pmr-layout" data-mode="${mode}">
+      ${mode === "tcn" ? `<div class="tcn-layout">
+        <section class="panel pmr-panel" id="plannerControls" aria-label="TCN filters"></section>
+        <section class="panel pmr-panel" id="pmrSiteLists" aria-label="TCN site lookup" hidden></section>
+      </div>` : `<div class="pmr-layout" data-mode="${mode}">
         <section class="panel pmr-panel" id="plannerControls" aria-label="Planner controls"></section>
         <section class="panel map-panel pmr-map-panel" id="plannerMapShell" aria-label="Assigned sites map">
           <div class="map-toolbar">
@@ -120,7 +124,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       <section class="panel pmr-routes" id="plannerRoutes" hidden>
         <div class="pmr-list-heading"><h3>Daily routes</h3><button type="button" class="button" id="copyFullPlan">${icons.copy} Copy plan</button></div>
         <div id="plannerDays"></div>
-      </section>`;
+      </section>`}`;
 
     view.querySelectorAll("[data-planner-mode]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -130,6 +134,10 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
         view.querySelector(`[data-planner-mode="${mode}"]`).focus();
       });
     });
+    if (mode === "tcn") {
+      monthly.mount(element("plannerControls"), element("pmrSiteLists"), {showTcn:true});
+      return;
+    }
     element("plannerLocation").addEventListener("click", locate);
     element("copyFullPlan").addEventListener("click", () => copyText(days.map(dayText).join("\n\n"), "Full plan copied"));
     updateLocationButton();
@@ -333,7 +341,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
   }
 
   return {render, stop, map:() => map, updateSites:() => {
-    if (mode === "monthly") monthly.refreshSites();
+    if (mode === "monthly" || mode === "tcn") monthly.refreshSites();
     else renderPlan(sourceRows, sitesPerDay, mode);
   }};
 }

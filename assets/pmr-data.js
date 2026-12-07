@@ -53,11 +53,15 @@ export function parseMonthlyRows(rows) {
   const cols = headers(rows[start].values);
   const skipped = [];
   const assignments = new Map();
+  const contacts = new Map();
 
   for (const {number, values} of rows.slice(start + 1)) {
     const cell = (column) => String(values[column] ?? "").trim();
     const siteId = pmrSiteId(cell(cols.site).replace(/[\u0000-\u001f\u007f]+/g, " "));
-    const engineer = cell(cols.fme).replace(/\s*\+?\s*\(?\d[\d ()-]{8,}\d\)?\s*$/, "").trim().replace(/\s+/g, " ");
+    const ownerCell = cell(cols.fme);
+    const phone = ownerCell.match(/\s*(\+?\s*\(?\d[\d ()-]{8,}\d\)?)\s*$/);
+    const engineer = (phone ? ownerCell.slice(0, phone.index) : ownerCell).trim().replace(/\s+/g, " ");
+    if (engineer && phone) contacts.set(engineer.toLowerCase(), {name:engineer, phone:phone[1].trim()});
     const fme = engineer || "Unassigned";
     const type = cell(cols.type);
     if (!siteId) {
@@ -78,7 +82,7 @@ export function parseMonthlyRows(rows) {
   }
 
   if (!assignments.size) throw new Error("No PMR rows with a Site ID were found on DB.");
-  return {assignments:[...assignments.values()], skipped};
+  return {assignments:[...assignments.values()], skipped, contacts:[...contacts.values()]};
 }
 
 export function currentPmrMonth() {
