@@ -48,9 +48,10 @@ function optimizeRoute(points, haversine) {
 }
 
 const PASTE_KEY = "dmm_planner_input";
+const MAP_MARKS = Object.freeze({mdu:"M", wireless:"M", sceco:"SCECO", wifi:"Wi", other:"·"});
 const NO_PHOTO_MARK = '<i class="pmr-photo-mark" aria-hidden="true"></i>';
 const CATEGORY_LEGEND = Object.entries(PMR_CATEGORIES).map(([category, label]) =>
-  `<span><i class="pmr-dot" data-marker="${category}">${category === "sceco" ? "S" : ""}</i> ${label}</span>`
+  `<span><i class="pmr-dot" data-marker="${category}">${MAP_MARKS[category] || ""}</i> ${label}</span>`
 ).join("");
 
 function placeMapLabels(canvas) {
@@ -67,7 +68,7 @@ function placeMapLabels(canvas) {
     if (fits && !overlaps) placed.push(box);
   }
 }
-const MANUAL_DAYS = ["#4f008c", "#087e79", "#2563eb", "#9a5708", "#9b228b"];
+const MANUAL_DAYS = ["#ffe250", "#58edff", "#ff9cda", "#c9ff70", "#d5caff"];
 
 export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, restrictionFor, baseMap, haversine, formatDistance, mapsUrl, copyText, toast}) {
   const element = (id) => view.querySelector(`#${id}`);
@@ -262,14 +263,14 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       const style = category === "manual" ? ` style="--pmr-dot-color:${MANUAL_DAYS[index % MANUAL_DAYS.length]}"` : "";
       const icon = L.divIcon({
         className:"pmr-marker-icon",
-        html:`<span class="pmr-dot" data-marker="${esc(category)}"${style}>${category === "sceco" ? "S" : ""}</span>${site.restriction ? NO_PHOTO_MARK : ""}`,
+        html:`<span class="pmr-dot" data-marker="${esc(category)}"${style}>${MAP_MARKS[category] || ""}</span>${site.restriction ? NO_PHOTO_MARK : ""}`,
         iconSize:[24,24],
         iconAnchor:[12,12]
       });
       const title = [site.siteId, site.woType, site.restriction && "No photography"].filter(Boolean).join(" · ");
       L.marker(position, {icon, title, alt:title}).addTo(markers)
         .bindTooltip(esc(site.siteId), {
-          permanent:true, direction:"right", offset:[7,0],
+          permanent:true, direction:"right", offset:[category === "sceco" ? 22 : 11,0],
           className:site.restriction ? "pmr-map-id pmr-map-id-restricted" : "pmr-map-id"
         })
         .bindPopup(`<strong>${esc(site.siteId)}</strong><br>${site.woType ? `${esc(site.woType)}<br>` : ""}Day ${index + 1} · Stop ${stopIndex + 1}

@@ -42,7 +42,7 @@
 
 .pmr-modes button[aria-pressed="true"] {
   background: #fff;
-  color: #4f008c;
+  color: #2146d0;
   box-shadow: 0 1px 4px #3020391c;
 }
 
@@ -299,37 +299,42 @@
 .pmr-dot {
   display: grid;
   place-items: center;
-  width: 11px;
-  height: 11px;
-  border: 1px solid #fff;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  border: 1.5px solid #141b25;
   border-radius: 50%;
-  background: var(--pmr-dot-color, #536179);
-  color: #fff;
+  background: var(--pmr-dot-color, #fff);
+  color: #101722;
   font: 800 8px/1 var(--font);
-  box-shadow: 0 1px 3px #17121c65;
+  box-shadow: 0 0 0 1px #fff, 0 1px 4px #1319249c;
 }
 
 .pmr-dot[data-marker="mdu"] {
-  --pmr-dot-color: #7944cb;
+  --pmr-dot-color: #ffe250;
 }
 
 .pmr-dot[data-marker="wireless"] {
-  --pmr-dot-color: #067b65;
+  --pmr-dot-color: #58edff;
 }
 
 .pmr-dot[data-marker="sceco"] {
-  --pmr-dot-color: #9a4d12;
-  width: 14px;
-  height: 14px;
+  --pmr-dot-color: #ff9cda;
+  width: 40px;
+  height: 16px;
+  border-radius: 6px;
+  font-size: 7.5px;
 }
 
 .pmr-dot[data-marker="wifi"] {
-  --pmr-dot-color: #1d5ca7;
+  --pmr-dot-color: #c9ff70;
 }
 
 .pmr-marker-icon {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
 }
 
 .pmr-photo-mark {
@@ -365,8 +370,8 @@
 
 .pmr-marker-icon .pmr-photo-mark {
   position: absolute;
-  top: 0;
-  left: 0;
+  top: -5px;
+  left: -5px;
 }
 
 .leaflet-tooltip.pmr-map-id {
@@ -374,7 +379,7 @@
   border: 0;
   border-radius: 3px;
   background: #fff;
-  color: #282135;
+  color: #0e1624;
   font: 700 9px/1.35 var(--mono);
   box-shadow: 0 1px 3px #17121c55;
   pointer-events: none;
@@ -465,8 +470,8 @@
   margin-right: 8px;
   border: 0;
   border-radius: 6px;
-  color: #4f008c;
-  background: #eee4f6;
+  color: #2146d0;
+  background: #e8efff;
   font: 800 .8rem var(--font);
   cursor: pointer;
 }

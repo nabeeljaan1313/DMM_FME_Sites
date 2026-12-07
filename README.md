@@ -7,7 +7,7 @@ A mobile-first field operations workspace for Dammam FMEs. The frontend is a bui
 - **Sites home** — instant site search, clickable FME/FTK/unassigned filters, highly readable clickable cards, detail/copy actions, direct Maps links and integrated no-photo reasons.
 - **Nearby** — radius search from a Site ID, coordinates, a Maps link or the phone's current location.
 - **PMR Planner** — monthly FME assignments, Change IDs and validity, category and photography markers, completion tracking, and Google Maps daily routes. Paste site IDs for an ad hoc plan.
-- **Admin** — authenticated editing for MASTER details and photography restrictions.
+- **Admin** — add or edit MASTER sites, manage photography rules, and remove or restore sites from the active directory.
 
 The previous WNI module and previous admin panel were removed.
 
@@ -37,6 +37,14 @@ The public Cloudflare frontend must not contain a Google password or service-acc
 6. Copy the `/exec` URL and set it as `ADMIN_API_URL` in `assets/config.js`.
 
 Admin sessions expire after eight hours. Every edit is also recorded in an automatically created `Admin Audit` sheet without passwords or session tokens.
+
+## Manage the site directory
+
+Open **Admin → Add site**, or select a Site ID from the active directory. Site ID, latitude, longitude and photography access are required. FME, power owner, connectivity and site type are optional. When photography is restricted, enter the reason and, if available, the region and district. Admin saves site details to MASTER and photography rules to the No Photo tab.
+
+**Remove site** marks the row as archived in MASTER's `Directory Status` column. Archived sites are hidden from the active directory and its maps. Open **Admin → Removed** to restore a site. Historical PMR assignments still contain their Site IDs.
+
+If you already have a gateway deployment, update it to a new version of `apps-script/Code.gs` under **Deploy → Manage deployments** before using the new directory controls. Keep the existing web app URL in `assets/config.js`.
 
 ## Monthly PMR workflow
 
@@ -74,7 +82,7 @@ Then open `http://localhost:4173`.
 
 - `index.html` — responsive application shell.
 - `assets/styles.css` — shared design system and responsive layouts.
-- `assets/app.js` — site data, navigation, Nearby and Admin.
+- `assets/app.js` and `assets/site-admin.js` — site data, navigation, Nearby and the Admin directory.
 - `assets/planner.js` and `assets/monthly-planner.js` — manual routes, monthly assignments and map markers.
 - `assets/pmr-data.js`, `assets/pmr-import.js` and `assets/workbook.js` — PMR and Change Request parsing, review and publishing.
 - `assets/config.js` — public workbook IDs and Apps Script deployment URL.

@@ -21,7 +21,7 @@ function doGet(event) {
   try {
     if (params.action === "pmrMonths") return jsonResponse_({ ok: true, data: pmrMonths_() });
     if (params.action === "pmrMonth") return jsonResponse_({ ok: true, data: readPmrMonth_(params.month) });
-    return jsonResponse_({ ok: true, data: { service: "DMM Admin Gateway", status: "ready" } });
+    return jsonResponse_({ ok: true, data: { service: "DMM Admin Gateway", status: "ready", directorySchema: 1 } });
   } catch (error) {
     return jsonResponse_({ ok: false, error: error.message || "Request failed" });
   }
@@ -36,6 +36,8 @@ function doPost(event) {
     var result;
     if (request.action === "updateMasterSite") result = updateMasterSite_(request);
     else if (request.action === "upsertRestriction") result = upsertRestriction_(request);
+    else if (request.action === "saveDirectorySite") result = saveDirectorySite_(request);
+    else if (request.action === "setDirectorySiteArchived") result = setDirectorySiteArchived_(request);
     else if (request.action === "publishPmrMonth") result = publishPmrMonth_(request);
     else if (request.action === "publishPmrChanges") result = publishPmrChanges_(request);
     else throw new Error("Unsupported action");
@@ -323,4 +325,170 @@ function writePmrTab_(tabName, expectedVersion, columns, rows) {
     SpreadsheetApp.flush();
     return { version: version, count: count };
   } finally { lock.releaseLock(); }
+}
+
+var DIRECTORY_STATUS = "Directory Status";
+
+function directoryTable_(gid) {
+  var sheet = sheetByGid_(gid);
+  var values = sheet.getDataRange().getValues();
+  return { sheet: sheet, values: values, headers: headerLookup_(values[0]) };
+}
+
+function directoryText_(value) {
+  var text = clean_(value);
+  return /^[=+@'-]/.test(text) ? "'" + text : text;
+}
+
+function directoryCoordinate_(value, limit, label) {
+  var number = Number(value);
+  if (!clean_(value) || typeof value === "boolean" || !Number.isFinite(number) || Math.abs(number) > limit) {
+    throw new Error("Enter a valid " + label);
+  }
+  return number;
+}
+
+function directoryRowEdit_(table, row, edits) {
+  var sheet = table.sheet;
+  var width = table.values[0].length;
+  var index = row < 1 ? table.values.length : row;
+  if (index >= sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), index + 1 - sheet.getMaxRows());
+  var range = sheet.getRange(index + 1, 1, 1, width);
+  var original = table.values[index] || Array(width).fill("");
+  var formulas = range.getFormulas()[0];
+  var before = original.map(function(value, column) {
+    if (formulas[column]) return formulas[column];
+    return typeof value === "string" && /^[=+@'-]/.test(value) ? "'" + value : value;
+  });
+  var after = before.slice();
+  edits.forEach(function(edit) { after[edit[0]] = edit[1]; });
+  return { range: range, before: before, after: after };
+}
+
+function commitDirectoryEdits_(edits, action, siteId, request) {
+  var attempted = [];
+  try {
+    edits.forEach(function(edit) {
+      attempted.push(edit);
+      edit.range.setValues([edit.after]);
+    });
+    SpreadsheetApp.flush();
+  } catch (error) {
+    try {
+      attempted.reverse().forEach(function(edit) { edit.range.setValues([edit.before]); });
+      SpreadsheetApp.flush();
+    } catch (rollbackError) {
+      throw new Error("Could not confirm whether " + siteId + " was saved. Refresh the directory before retrying.");
+    }
+    throw error;
+  }
+  try {
+    audit_(action, siteId, request);
+  } catch (error) {
+    console.error("Could not write directory audit: " + error.message);
+  }
+}
+
+function photoDirectoryEdits_(siteId, photography, details) {
+  var table = directoryTable_(RESTRICTIONS_GID);
+  var headers = table.headers;
+  var siteColumn = column_(headers, ["site id", "site#", "site"]);
+  var related = [];
+  for (var row = 1; row < table.values.length; row++) {
+    if (clean_(table.values[row][siteColumn]).toUpperCase() === siteId.toUpperCase()) related.push(row);
+  }
+  var numberColumn = headers["#"];
+  var region = column_(headers, ["region"]);
+  var district = column_(headers, ["distrcit", "district"]);
+  var reason = column_(headers, ["access/no photography", "reason", "restriction"]);
+  if (photography === "allowed") {
+    return related.map(function(row) {
+      var clear = [[siteColumn, ""], [region, ""], [district, ""], [reason, ""]];
+      if (numberColumn !== undefined) clear.push([numberColumn, ""]);
+      return directoryRowEdit_(table, row, clear);
+    });
+  }
+
+  var edits = [[siteColumn, "'" + siteId], [region, directoryText_(details.region)],
+    [district, directoryText_(details.district)], [reason, directoryText_(details.reason)]];
+  if (!related.length && numberColumn !== undefined) edits.push([numberColumn, nextSequence_(table.values)]);
+  return (related.length ? related : [-1]).map(function(row) { return directoryRowEdit_(table, row, edits); });
+}
+
+function saveDirectorySite_(request) {
+  var siteId = required_(request.siteId, "Site ID");
+  var creating = request.create === true;
+  if (creating) siteId = siteId.toUpperCase();
+  if (siteId.length > 100 || /[\u0000-\u001f\u007f]/.test(siteId)) throw new Error("Enter a valid Site ID");
+  var latitude = directoryCoordinate_(request.latitude, 90, "latitude");
+  var longitude = directoryCoordinate_(request.longitude, 180, "longitude");
+  if (latitude === 0 && longitude === 0) throw new Error("Enter the site's actual coordinates");
+
+  var photography = request.photography;
+  if (photography !== "allowed" && photography !== "restricted") throw new Error("Choose whether photography is allowed");
+  var reason = photography === "restricted" ? required_(request.reason, "Restriction reason") : "";
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var table = directoryTable_(MASTER_GID);
+    var headers = table.headers;
+    var siteColumn = column_(headers, ["site id", "site#", "site"]);
+    var row = findRow_(table.values, siteColumn, siteId);
+    if (creating && row > 0) throw new Error("This Site ID already exists. Search active and removed sites.");
+    if (!creating && row < 1) throw new Error("Site ID was not found in MASTER");
+    if (!creating && isDirectorySiteArchived_(table.values[row][headers["directory status"]])) {
+      throw new Error("Restore this site before editing it");
+    }
+
+    var master = [
+      [column_(headers, ["latitude", "lat"]), latitude],
+      [column_(headers, ["longitude", "lng", "long"]), longitude],
+      [column_(headers, ["new fme cluster", "fme", "owner"]), directoryText_(request.owner)],
+      [column_(headers, ["em-msp", "em msp", "power owner"]), directoryText_(request.powerOwner)],
+      [column_(headers, ["connectivity type", "connectivity"]), directoryText_(request.connectivity)],
+      [column_(headers, ["site type", "type"]), directoryText_(request.siteType)]
+    ];
+    if (creating) master.push([siteColumn, "'" + siteId]);
+    var photoEdits = photoDirectoryEdits_(siteId, photography, {
+      region: request.region, district: request.district, reason: reason
+    });
+    var edits = [directoryRowEdit_(table, row, master)].concat(photoEdits);
+    commitDirectoryEdits_(edits, creating ? "MASTER_CREATE" : "MASTER_UPDATE", siteId, request);
+    return { siteId: siteId, updated: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function isDirectorySiteArchived_(value) {
+  return clean_(value).toLowerCase() === "archived";
+}
+
+function setDirectorySiteArchived_(request) {
+  var siteId = required_(request.siteId, "Site ID");
+  if (typeof request.archived !== "boolean") throw new Error("Choose whether to remove or restore this site");
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var table = directoryTable_(MASTER_GID);
+    var siteColumn = column_(table.headers, ["site id", "site#", "site"]);
+    var row = findRow_(table.values, siteColumn, siteId);
+    if (row < 1) throw new Error("Site ID was not found in MASTER");
+    var columnIndex = table.headers["directory status"];
+    if (isDirectorySiteArchived_(table.values[row][columnIndex]) === request.archived) return { siteId: siteId, archived: request.archived };
+
+    if (columnIndex === undefined) {
+      columnIndex = table.values[0].length;
+      if (columnIndex >= table.sheet.getMaxColumns()) table.sheet.insertColumnsAfter(table.sheet.getMaxColumns(), 1);
+      table.sheet.getRange(1, columnIndex + 1).setValue(DIRECTORY_STATUS);
+    }
+    var cell = table.sheet.getRange(row + 1, columnIndex + 1);
+    commitDirectoryEdits_([{
+      range: cell, before: [cell.getValue()], after: [request.archived ? "archived" : ""]
+    }], request.archived ? "MASTER_ARCHIVE" : "MASTER_RESTORE", siteId, request);
+    return { siteId: siteId, archived: request.archived };
+  } finally {
+    lock.releaseLock();
+  }
 }

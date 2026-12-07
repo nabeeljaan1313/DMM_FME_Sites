@@ -1,3 +1,4 @@
+import {mountSiteAdmin} from "./site-admin.js";
 import {createPlanner} from "./planner.js";
 import {mountPmrImports} from "./pmr-import.js";
 import {parseCSV} from "./csv.js";
@@ -41,10 +42,10 @@ const NAV = [
 ];
 
 const state = {
-  sites: [], siteMap: new Map(), restrictions: [], restrictionMap: new Map(), loadedAt: null,
+  sites: [], directorySites: [], siteMap: new Map(), restrictions: [], restrictionMap: new Map(), loadedAt: null,
   route: "dashboard",
-  nearbyMap: null, adminSelectedSite: null,
-  adminTab: "master", adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: "",
+  nearbyMap: null, adminDirectory: null,
+  adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: "",
   homeQuery: "", homeMatches: [], homeVisible: HOME_PAGE_SIZE
 };
 
@@ -114,7 +115,7 @@ function normalizeMaster(text) {
     siteId:indexOfAlias(map,["Site ID","Site#","Site"]), powerOwner:indexOfAlias(map,["EM-MSP","EM MSP","Power Owner"]),
     latitude:indexOfAlias(map,["Latitude","Lat"]), longitude:indexOfAlias(map,["Longitude","Lng","Long"]),
     owner:indexOfAlias(map,["NEW FME Cluster","FME","Owner"]), connectivity:indexOfAlias(map,["Connectivity Type","Connectivity"]),
-    siteType:indexOfAlias(map,["Site Type","Type"])
+    siteType:indexOfAlias(map,["Site Type","Type"]), status:indexOfAlias(map,["Directory Status"])
   };
   return rows.slice(headerIndex + 1).map((row) => {
     const get = (name) => fields[name] < 0 ? "" : norm(row[fields[name]]);
@@ -124,6 +125,8 @@ function normalizeMaster(text) {
     const isNewInstall = /^ftk$/i.test(rawOwner);
     const site = {
       siteId:get("siteId"), powerOwner:get("powerOwner"), latitude, longitude,
+      latitudeInput:rawLatitude, longitudeInput:rawLongitude, sheetOwner:get("owner"),
+      archived:get("status").toLowerCase() === "archived",
       owner:isNewInstall ? "" : rawOwner, rawOwner, isNewInstall,
       connectivity:get("connectivity"), siteType:get("siteType")
     };
@@ -152,16 +155,23 @@ function normalizeRestrictions(text) {
 }
 
 function applySheetData(masterCsv, restrictionCsv, loadedAt = new Date()) {
-  state.sites = normalizeMaster(masterCsv);
+  state.directorySites = normalizeMaster(masterCsv);
+  state.sites = state.directorySites.filter((site) => !site.archived);
   state.siteMap = new Map();
   state.sites.forEach((site) => {
     const id = site.siteId.toUpperCase();
     if (!state.siteMap.has(id)) state.siteMap.set(id, site);
   });
-  state.restrictions = normalizeRestrictions(restrictionCsv);
+  const restrictions = normalizeRestrictions(restrictionCsv);
+  const allRestrictions = new Map(restrictions.map((item) => [item.siteId.toUpperCase(), item]));
+  const archivedIds = new Set(state.directorySites.filter((site) => site.archived).map((site) => site.siteId.toUpperCase()));
+  state.restrictions = restrictions.filter((item) => {
+    const id = item.siteId.toUpperCase();
+    return state.siteMap.has(id) || !archivedIds.has(id);
+  });
   state.restrictionMap = new Map(state.restrictions.map((item) => [item.siteId.toUpperCase(), item]));
-  state.sites.forEach((site) => {
-    site.restriction = state.restrictionMap.get(site.siteId.toUpperCase()) || null;
+  state.directorySites.forEach((site) => {
+    site.restriction = allRestrictions.get(site.siteId.toUpperCase()) || null;
     if (site.restriction) site.search += ` no photo restricted ${site.restriction.reason} ${site.restriction.district} ${site.restriction.region}`.toLowerCase();
   });
   state.loadedAt = loadedAt;
@@ -197,6 +207,8 @@ async function loadData({silent = false, background = false} = {}) {
       progress.style.width = "100%"; message.textContent = `${state.sites.length.toLocaleString()} sites ready`;
       setTimeout(() => $("loadingScreen").classList.add("hidden"), 260);
     } else if (!background) toast("Live data refreshed");
+    state.adminDirectory?.refresh();
+    return true;
   } catch (error) {
     console.error(error);
     if (!silent) {
@@ -205,6 +217,7 @@ async function loadData({silent = false, background = false} = {}) {
       $("loadingScreen").classList.add("hidden");
       toast(message.textContent, "error");
     } else if (!background) toast(error.message || "Refresh failed", "error");
+    return false;
   } finally { $("refreshBtn")?.classList.remove("loading"); }
 }
 
@@ -497,45 +510,30 @@ function renderAdmin() {
 }
 
 function renderAdminGate() {
+  state.adminDirectory = null;
   $("view-admin").innerHTML=`<section class="panel admin-gate"><span class="gate-mark">${ICONS.lock}</span><h2>Administrator access</h2><p>Use the password stored securely in Google Apps Script Properties. It is never included in the Cloudflare site.</p><form class="form-stack" id="adminLogin"><div class="field-group"><label>Admin password</label><input class="text-field" id="adminPassword" type="password" autocomplete="current-password" required></div><button class="button primary" type="submit">${ICONS.lock} Unlock dashboard</button></form></section>`;
   $("adminLogin").addEventListener("submit",async(event)=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await apiPost("auth",{password:$("adminPassword").value});state.adminToken=data.token;sessionStorage.setItem("dmm_admin_token",state.adminToken);toast("Admin dashboard unlocked");renderAdminWorkspace();}catch(error){toast(error.message,"error");}finally{button.disabled=false;}});
 }
 
 function renderAdminWorkspace() {
-  const view=$("view-admin");
-  view.innerHTML=`<div class="section-intro"><div><h2>Spreadsheet editor</h2><p>Changes are validated here and saved to the corresponding Google Sheet row.</p></div><div class="section-actions"><button class="button ghost" id="adminRefresh">${ICONS.refresh} Refresh</button><button class="button danger" id="adminLogout">Lock</button></div></div>
+  const view = $("view-admin");
+  view.innerHTML = `<div class="section-intro"><div><h2>Manage sites</h2><p>Update the field directory, coordinates and photography rules.</p></div><div class="section-actions"><button class="button" id="adminRefresh">${ICONS.refresh} Refresh</button><button class="button danger" id="adminLogout">Lock</button></div></div>
     <details class="panel pmr-admin"><summary>Monthly PMR uploads</summary><div class="panel-body" id="pmrImports"></div></details>
-    <div class="admin-layout"><section class="panel"><div class="panel-body"><div class="search-field">${ICONS.search}<input id="adminSiteSearch" placeholder="Search Site ID or FME…"></div></div><div class="admin-search-results" id="adminSearchResults"></div></section><section class="panel" id="adminEditor">${emptyMarkup("Select a site to edit","Search the MASTER directory and choose a site.")}</section></div>`;
-  mountPmrImports($("pmrImports"), {endpoint:CONFIG.ADMIN_API_URL, esc, apiPost, getToken:() => state.adminToken, onAuthError:handleAdminError});
-  $("adminLogout").addEventListener("click",()=>{state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();});
-  $("adminRefresh").addEventListener("click", async () => {
-    await loadData({silent:true});
-    if ($("adminSiteSearch")) updateAdminSearch();
+    <div id="directoryAdmin"></div>`;
+  const getToken = () => state.adminToken;
+  mountPmrImports($("pmrImports"), {endpoint:CONFIG.ADMIN_API_URL, esc, apiPost, getToken, onAuthError:handleAdminError});
+  state.adminDirectory = mountSiteAdmin($("directoryAdmin"), {
+    esc, icons:ICONS, key, toast, onError:handleAdminError,
+    getSites:() => state.directorySites,
+    reloadSites:() => loadData({silent:true, background:true}),
+    request:(action, payload) => apiPost(action, {...payload, token:getToken()})
   });
-  $("adminSiteSearch").addEventListener("input",debounce(updateAdminSearch)); updateAdminSearch();
-}
-function updateAdminSearch() {
-  const terms=key($("adminSiteSearch")?.value).split(" ").filter(Boolean);
-  const results=state.sites.filter((site)=>terms.every((term)=>site.search.includes(term))).slice(0,80);
-  $("adminSearchResults").innerHTML=results.map((site)=>`<button class="admin-result ${state.adminSelectedSite?.siteId===site.siteId?"active":""}" data-admin-site="${esc(site.siteId)}"><strong>${esc(site.siteId)}</strong><span>${esc(displayFme(site))} · ${esc(site.powerOwner||"No power owner")}</span></button>`).join("");
-  $("adminSearchResults").querySelectorAll("[data-admin-site]").forEach((button)=>button.addEventListener("click",()=>{state.adminSelectedSite=siteById(button.dataset.adminSite);state.adminTab="master";updateAdminSearch();renderAdminEditor();}));
-}
-function renderAdminEditor() {
-  const site=state.adminSelectedSite;if(!site)return;
-  const restriction=site.restriction||{region:"East",district:"Dammam",reason:""};
-  $("adminEditor").innerHTML=`<header class="panel-header"><div><h3>${esc(site.siteId)}</h3><p>Editing a live Google Sheet record</p></div><span class="badge ${site.restriction?"restricted":"success"}">${site.restriction?"No photo":"Standard access"}</span></header><div class="panel-body"><div class="admin-tabs"><button class="admin-tab ${state.adminTab==="master"?"active":""}" data-admin-tab="master">MASTER details</button><button class="admin-tab ${state.adminTab==="restriction"?"active":""}" data-admin-tab="restriction">Photo restriction</button></div><div id="adminFormArea" style="margin-top:16px"></div></div>`;
-  $("adminEditor").querySelectorAll("[data-admin-tab]").forEach((button)=>button.addEventListener("click",()=>{state.adminTab=button.dataset.adminTab;renderAdminEditor();}));
-  if(state.adminTab==="master")renderMasterForm(site);else renderRestrictionForm(site,restriction);
-}
-function renderMasterForm(site) {
-  const owners=[...new Set(state.sites.map((item)=>item.owner).filter(Boolean))].sort();
-  $("adminFormArea").innerHTML=`<form class="form-stack" id="masterForm"><div class="form-grid"><div class="field-group"><label>Site ID</label><input class="text-field" value="${esc(site.siteId)}" disabled></div><div class="field-group"><label>FME name <span class="required">*</span></label><input class="text-field" id="editOwner" value="${esc(site.owner)}" list="fmeNames" required><datalist id="fmeNames">${owners.map((owner)=>`<option value="${esc(owner)}">`).join("")}</datalist></div><div class="field-group"><label>Latitude <span class="required">*</span></label><input class="number-field" id="editLat" type="number" step="any" value="${site.hasCoords?site.latitude:""}" required></div><div class="field-group"><label>Longitude <span class="required">*</span></label><input class="number-field" id="editLng" type="number" step="any" value="${site.hasCoords?site.longitude:""}" required></div><div class="field-group"><label>Power owner</label><input class="text-field" id="editPower" value="${esc(site.powerOwner)}"></div><div class="field-group"><label>Connectivity type</label><input class="text-field" id="editConnectivity" value="${esc(site.connectivity)}"></div><div class="field-group wide"><label>Site type</label><input class="text-field" id="editSiteType" value="${esc(site.siteType)}"></div></div><div class="coordinate-preview">${ICONS.map}<div><strong id="coordinatePreview">${site.hasCoords?`${site.latitude}, ${site.longitude}`:"Coordinates missing"}</strong><span>Validated before saving</span></div></div><button class="button primary" type="submit">${ICONS.edit} Save MASTER changes</button></form>`;
-  const preview=()=>{$("coordinatePreview").textContent=`${$("editLat").value||"—"}, ${$("editLng").value||"—"}`;};$("editLat").addEventListener("input",preview);$("editLng").addEventListener("input",preview);
-  $("masterForm").addEventListener("submit",async(event)=>{event.preventDefault();const latitude=Number($("editLat").value),longitude=Number($("editLng").value);if(!Number.isFinite(latitude)||Math.abs(latitude)>90||!Number.isFinite(longitude)||Math.abs(longitude)>180)return toast("Coordinates are outside the valid range","error");const button=event.submitter;button.disabled=true;try{await apiPost("updateMasterSite",{token:state.adminToken,siteId:site.siteId,owner:$("editOwner").value,latitude,longitude,powerOwner:$("editPower").value,connectivity:$("editConnectivity").value,siteType:$("editSiteType").value});toast(`${site.siteId} updated`);await loadData({silent:true});state.adminSelectedSite=siteById(site.siteId);renderAdminWorkspace();state.adminSelectedSite=siteById(site.siteId);updateAdminSearch();renderAdminEditor();}catch(error){handleAdminError(error);}finally{button.disabled=false;}});
-}
-function renderRestrictionForm(site,restriction) {
-  $("adminFormArea").innerHTML=`<form class="form-stack" id="restrictionForm"><div class="form-grid"><div class="field-group"><label>Region</label><input class="text-field" id="editRegion" value="${esc(restriction.region)}"></div><div class="field-group"><label>District</label><input class="text-field" id="editDistrict" value="${esc(restriction.district)}"></div><div class="field-group wide"><label>Why photography is not allowed <span class="required">*</span></label><textarea class="textarea-field" id="editReason" placeholder="Example: Girls school — photography prohibited by site policy" required>${esc(restriction.reason)}</textarea></div></div><button class="button primary" type="submit">${ICONS.lock} ${site.restriction?"Update":"Add"} restriction</button></form>`;
-  $("restrictionForm").addEventListener("submit",async(event)=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await apiPost("upsertRestriction",{token:state.adminToken,siteId:site.siteId,region:$("editRegion").value,district:$("editDistrict").value,reason:$("editReason").value});toast(`Restriction saved for ${site.siteId}`);await loadData({silent:true});state.adminSelectedSite=siteById(site.siteId);renderAdminWorkspace();state.adminSelectedSite=siteById(site.siteId);updateAdminSearch();state.adminTab="restriction";renderAdminEditor();}catch(error){handleAdminError(error);}finally{button.disabled=false;}});
+  $("adminLogout").addEventListener("click", () => {
+    state.adminToken = "";
+    sessionStorage.removeItem("dmm_admin_token");
+    renderAdminGate();
+  });
+  $("adminRefresh").addEventListener("click", () => loadData({silent:true}));
 }
 function handleAdminError(error) { if(/token|session|unauthorized/i.test(error.message)){state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();}toast(error.message,"error"); }
 
