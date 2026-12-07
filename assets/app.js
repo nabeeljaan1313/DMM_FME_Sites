@@ -37,9 +37,9 @@ const ICONS = {
 
 const NAV = [
   {id:"dashboard", label:"Sites", eyebrow:"Site search & overview", icon:ICONS.sites},
-  {id:"nearby", label:"Nearby", eyebrow:"Radius intelligence", icon:ICONS.nearby},
-  {id:"planner", label:"PMR Planner", mobile:"Planner", eyebrow:"Field operations", icon:ICONS.planner},
-  {id:"admin", label:"Admin", eyebrow:"Sheet management", icon:ICONS.admin}
+  {id:"nearby", label:"Nearby", eyebrow:"Site search", icon:ICONS.nearby},
+  {id:"planner", label:"PMR Planner", mobile:"Planner", eyebrow:"Maintenance", icon:ICONS.planner},
+  {id:"admin", label:"Admin", eyebrow:"Site management", icon:ICONS.admin}
 ];
 
 const state = {
@@ -231,9 +231,21 @@ function navMarkup(item, mobile = false) {
 }
 
 function renderNavigation() {
-  $("sideNav").innerHTML = NAV.map((item) => navMarkup(item)).join("");
-  $("mobileNav").innerHTML = NAV.map((item) => navMarkup(item, true)).join("");
-  document.querySelectorAll("[data-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.route)));
+  for (const [nav, mobile] of [[$("sideNav"), false], [$("mobileNav"), true]]) {
+    if (!nav.firstElementChild) {
+      nav.innerHTML = NAV.map((item) => navMarkup(item, mobile)).join("");
+      nav.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-route]");
+        if (button) navigate(button.dataset.route);
+      });
+    }
+    nav.querySelectorAll("[data-route]").forEach((button) => {
+      const active = button.dataset.route === state.route;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+  }
 }
 
 function navigate(route) {
@@ -247,6 +259,7 @@ function setRoute(route) {
   state.route = NAV.some((item) => item.id === route) ? route : "dashboard";
   document.querySelectorAll(".view").forEach((view) => { view.hidden = view.dataset.view !== state.route; });
   const meta = NAV.find((item) => item.id === state.route);
+  $("viewHeading").hidden = state.route === "dashboard";
   $("pageTitle").textContent = meta.label;
   $("pageEyebrow").textContent = meta.eyebrow;
   renderNavigation();
@@ -314,18 +327,58 @@ function fmeCounts() {
 
 function renderDashboard() {
   const view = $("view-dashboard");
+  const previousSearch = $("dashboardSearch");
+  const hadSearchFocus = Boolean(previousSearch && previousSearch === document.activeElement);
+  if (hadSearchFocus && previousSearch.value !== state.homeQuery) {
+    state.homeQuery = previousSearch.value;
+    state.homeFilter = "";
+    state.homeVisible = HOME_PAGE_SIZE;
+  }
   const fmes = fmeCounts();
   const ftkSites = state.sites.filter((site) => site.isNewInstall).length;
   const unassigned = state.sites.filter((site) => !site.owner && !site.isNewInstall).length;
-  view.innerHTML = `<section class="home-search-hero"><div class="home-search-title"><h2>Find a site</h2></div><div class="hero-search"><div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" aria-label="Search by Site ID, FME or site type" placeholder="Site ID, FME or site type" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div></div></section>
-    <section class="home-search-results" id="homeSearchResults" hidden><div class="result-meta"><span id="homeSearchMeta"></span><button class="clear-search" id="clearHomeSearch">Clear results</button></div><div class="site-list home-site-grid" id="homeSiteList"></div><div class="load-more" id="homeLoadMore"></div></section>
-    <div id="dashboardOverview" class="home-filter-grid">
-      <button class="summary-total-card" data-home-filter="__all__"><span>Total sites</span><strong>${state.sites.length.toLocaleString()}</strong><small>View live directory</small></button>
-      ${summaryGroupCard("FME team 01",fmes.slice(0,3))}
-      ${summaryGroupCard("FME team 02",fmes.slice(3,6))}
-      ${summaryGroupCard("Other sites",[["FTK",ftkSites],["Unassigned",unassigned]])}
-    </div>`;
-  $("dashboardSearch").addEventListener("input", debounce(() => { state.homeFilter=""; state.homeQuery=$("dashboardSearch").value; state.homeVisible=HOME_PAGE_SIZE; updateHomeSearch(true); },45));
+  view.innerHTML = `
+    <section class="home-search-hero">
+      <div class="home-search-content">
+        <h1>Site directory</h1>
+        <p>Find sites by ID, FME or site type.</p>
+        <form class="home-search-form" id="homeSearchForm" role="search" aria-label="Site directory">
+          <div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" aria-label="Search by Site ID, FME or site type"
+            placeholder="Search sites" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div>
+          <button type="submit" class="button primary">Search</button>
+        </form>
+      </div>
+      <picture class="home-hero-media" aria-hidden="true">
+        <img src="assets/field-infrastructure-660.webp" srcset="assets/field-infrastructure-660.webp 660w, assets/field-infrastructure-1000.webp 1000w"
+          sizes="(max-width: 700px) 100vw, 46vw" width="660" height="370" alt="" decoding="async" fetchpriority="high">
+      </picture>
+    </section>
+    <section class="home-search-results" id="homeSearchResults" hidden>
+      <div class="result-meta"><span id="homeSearchMeta" role="status"></span><button type="button" class="clear-search" id="clearHomeSearch">Clear results</button></div>
+      <div class="site-list home-site-grid" id="homeSiteList"></div>
+      <div class="load-more" id="homeLoadMore"></div>
+    </section>
+    <section id="dashboardOverview" class="home-overview">
+      <h2>Browse sites</h2>
+      <div class="home-filter-grid">
+        <button type="button" class="summary-total-card" data-home-filter="__all__"><span>All sites</span><strong>${state.sites.length.toLocaleString()}</strong><small>View directory <span aria-hidden="true">→</span></small></button>
+        ${summaryGroupCard("FME assignments",fmes,"fme-directory-card")}
+        ${summaryGroupCard("Other sites",[["FTK",ftkSites],["Unassigned",unassigned]])}
+      </div>
+    </section>`;
+  const search = $("dashboardSearch");
+  const searchDirectory = () => {
+    if (!search.isConnected) return;
+    state.homeFilter = "";
+    state.homeQuery = search.value;
+    state.homeVisible = HOME_PAGE_SIZE;
+    updateHomeSearch(true);
+  };
+  search.addEventListener("input", debounce(searchDirectory, 45));
+  $("homeSearchForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    searchDirectory();
+  });
   $("clearHomeSearch").addEventListener("click",clearHomeSearch);
   view.querySelectorAll("[data-home-filter]").forEach((button) => button.addEventListener("click",() => {
     state.homeFilter = button.dataset.homeFilter;
@@ -335,10 +388,12 @@ function renderDashboard() {
     $("dashboardSearch").focus();
   }));
   if (state.homeQuery || state.homeFilter) updateHomeSearch(true);
+  if (hadSearchFocus) search.focus({preventScroll:true});
 }
 
-function summaryGroupCard(title,items) {
-  return `<section class="summary-group-card"><header>${esc(title)}</header><div>${items.map(([name,count]) => `<button data-home-filter="${esc(name)}"><span>${esc(name)}</span><strong>${Number(count).toLocaleString()}</strong></button>`).join("")}</div></section>`;
+function summaryGroupCard(title, items, className = "") {
+  return `<section class="summary-group-card ${className}"><h3>${esc(title)}</h3><div>${items.map(([name,count]) =>
+    `<button type="button" data-home-filter="${esc(name)}"><span>${esc(name)}</span><strong>${Number(count).toLocaleString()}</strong></button>`).join("")}</div></section>`;
 }
 
 function clearHomeSearch() { state.homeFilter=""; state.homeQuery=""; state.homeMatches=[]; state.homeVisible=HOME_PAGE_SIZE; $("dashboardSearch").value=""; updateHomeSearch(true); $("dashboardSearch").focus(); }
@@ -385,13 +440,23 @@ function updateHomeSearch(recalculate = false) {
 
 function emptyMarkup(title,text) { return `<div class="empty-state">${ICONS.search}<h3>${esc(title)}</h3><p>${esc(text)}</p></div>`; }
 
+let globalSearchTrigger;
 function openGlobalSearch(initial = "") {
+  if (!$("searchBackdrop").hidden) return;
+  globalSearchTrigger = document.activeElement;
   $("searchBackdrop").hidden = false;
+  $("globalSearchBtn").setAttribute("aria-expanded", "true");
   $("globalSearchInput").value = initial;
   updateGlobalResults(initial);
-  requestAnimationFrame(() => $("globalSearchInput").focus());
+  $("globalSearchInput").focus();
 }
-function closeGlobalSearch() { $("searchBackdrop").hidden = true; }
+
+function closeGlobalSearch() {
+  $("searchBackdrop").hidden = true;
+  $("globalSearchBtn").setAttribute("aria-expanded", "false");
+  if (globalSearchTrigger?.isConnected) globalSearchTrigger.focus({preventScroll:true});
+  globalSearchTrigger = undefined;
+}
 function updateGlobalResults(raw) {
   const terms = key(raw).split(" ").filter(Boolean);
   const results = terms.length ? state.sites.filter((site) => terms.every((term) => site.search.includes(term))).slice(0,12) : state.sites.slice(0,8);
@@ -574,6 +639,15 @@ function initGlobalEvents() {
   $("globalSearchBtn")?.addEventListener("click",()=>openGlobalSearch());
   $("closeSearchBtn").addEventListener("click",closeGlobalSearch);
   $("searchBackdrop").addEventListener("click",(event)=>{if(event.target===$("searchBackdrop"))closeGlobalSearch();});
+  $("searchBackdrop").addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const controls = [...$("searchBackdrop").querySelectorAll("input, button")];
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  });
   $("globalSearchInput").addEventListener("input",debounce((event)=>updateGlobalResults(event.target.value),80));
   $("drawerBackdrop").addEventListener("click",closeDrawer);
   $("refreshBtn")?.addEventListener("click",()=>loadData({silent:true}));
@@ -584,7 +658,7 @@ function initGlobalEvents() {
 }
 
 async function init() {
-  renderNavigation(); initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard");
+  initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard");
   if (restoreSheetCache()) {
     updateSyncState();
     if (state.route === "planner") planner.updateSites();

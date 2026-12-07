@@ -190,8 +190,8 @@
 }
 
 .pmr-queue-group {
-  --queue-tone: #922c51;
-  --queue-tint: #faeaf0;
+  --queue-tone: var(--accent);
+  --queue-tint: var(--accent-soft);
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -1093,9 +1093,9 @@
 
 .tcn-record-actions .tcn-copy-message:disabled {
   opacity: 1;
-  background: #efe9e4;
-  border-color: #d1c5be;
-  color: #675e64;
+  background: var(--surface-3);
+  border-color: var(--line);
+  color: var(--muted);
 }
 
 @media (max-width: 430px) {
