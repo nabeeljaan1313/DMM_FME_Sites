@@ -42,10 +42,11 @@ async function fetchTcnProfile(endpoint, month, fme, signal) {
   return result.data.profile;
 }
 
-export function createTcnView({endpoint, esc, copyText, toast}) {
+export function createTcnView({endpoint, esc, siteById, copyText, toast}) {
   let root;
   let context;
   let grouped;
+  let missingOwners;
   let profile = null;
   let profileMessage = "";
   let request;
@@ -73,10 +74,20 @@ export function createTcnView({endpoint, esc, copyText, toast}) {
     }
 
     const sites = [...new Set(next.rows.map((row) => row.siteId))].sort((a,b) => a.localeCompare(b));
-    grouped = {approved:[], missing:[]};
+    grouped = {approved:[], missing:[], tawalMissing:[]};
+    missingOwners = new Map();
     for (const siteId of sites) {
-      grouped[next.approvedSites.has(pmrSiteId(siteId)) ? "approved" : "missing"].push(siteId);
+      if (next.approvedSites.has(pmrSiteId(siteId))) {
+        grouped.approved.push(siteId);
+        continue;
+      }
+      // MASTER uses TAWAL on its own and variants such as TAWAL-NHP.
+      const owner = siteById(siteId)?.powerOwner?.trim() || "";
+      const tawal = /^tawal(?:$|[\s_\/–—-])/i.test(owner);
+      missingOwners.set(siteId, {owner, tawal});
+      (tawal ? grouped.tawalMissing : grouped.missing).push(siteId);
     }
+    grouped.missing = [...grouped.tawalMissing, ...grouped.missing];
     const tabs = [["approved", "Approved"], ["missing", "Not approved"]];
     root.innerHTML = `
       <div class="tcn-toolbar">
@@ -145,9 +156,9 @@ export function createTcnView({endpoint, esc, copyText, toast}) {
     const matches = grouped[tab].filter((siteId) => pmrSiteId(siteId).includes(term));
     const rowLabel = matches.length === 1 ? "site" : "sites";
     const count = search ? `${matches.length} matching ${rowLabel}` : `${matches.length} ${rowLabel}`;
-    const missingCount = grouped.missing.length;
-    const copyLabel = missingCount === 1 ? "Copy Site ID" : `Copy all ${missingCount} sites`;
-    const copyList = tab === "missing" && missingCount
+    const tawalCount = grouped.tawalMissing.length;
+    const copyLabel = tawalCount === 1 ? "Copy TAWAL site" : `Copy ${tawalCount} TAWAL sites`;
+    const copyList = tab === "missing" && tawalCount
       ? `<button type="button" class="button" data-tcn-copy-list>${copyLabel}</button>` : "";
     results.innerHTML = `
       <div class="tcn-list-heading">
@@ -161,7 +172,14 @@ export function createTcnView({endpoint, esc, copyText, toast}) {
   }
 
   function siteRow(siteId) {
-    const changes = tab === "approved" ? context.changesBySite.get(pmrSiteId(siteId)) || [] : [];
+    if (tab === "missing") {
+      const {owner, tawal} = missingOwners.get(siteId);
+      return `<li class="tcn-site${tawal ? " tcn-site-tawal" : ""}">
+        <strong class="pmr-site-id">${esc(siteId)}</strong>
+        <span class="tcn-power-owner">Power owner: ${esc(owner || "Not recorded")}</span>
+      </li>`;
+    }
+    const changes = context.changesBySite.get(pmrSiteId(siteId)) || [];
     return `<li class="tcn-site"><strong class="pmr-site-id">${esc(siteId)}</strong>
       ${changes.map((change) => changeRow(siteId, change)).join("")}
     </li>`;
@@ -173,7 +191,6 @@ export function createTcnView({endpoint, esc, copyText, toast}) {
       <div class="tcn-record-title"><strong>${esc(change.changeId)}</strong><span data-tcn-validity data-validity="${status}">${status}</span></div>
       <p class="tcn-validity-window">${esc(range)}</p>
       <div class="tcn-record-actions">
-        <p data-tcn-access></p>
         <button type="button" class="button primary" data-tcn-copy="${esc(change.changeId)}" data-tcn-site="${esc(siteId)}"
           data-start="${Number(change.start)}" data-end="${Number(change.end)}" disabled>Copy message</button>
       </div>
@@ -193,8 +210,6 @@ export function createTcnView({endpoint, esc, copyText, toast}) {
       badge.dataset.validity = validity;
       const entryValid = entry.timestamp >= start && entry.timestamp <= end;
       button.disabled = !profile || !entryValid;
-      const label = record.querySelector("[data-tcn-access]");
-      label.textContent = entryValid ? `Access at ${entry.time}` : "Proposed access outside validity";
     });
   }
 
@@ -202,15 +217,20 @@ export function createTcnView({endpoint, esc, copyText, toast}) {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
     if (button.hasAttribute("data-tcn-copy-list")) {
-      const message = [`TCN not approved | ${monthLabel(context.month)} | ${context.fme}`, "", ...grouped.missing].join("\n");
-      return copyText(message, grouped.missing.length === 1 ? "Site ID copied" : `${grouped.missing.length} Site IDs copied`);
+      const sites = grouped.tawalMissing;
+      if (!sites.length) return;
+      const message = [
+        `TAWAL sites without approved TCN | ${monthLabel(context.month)} | ${context.fme}`,
+        "", "Please arrange TCN approval for the following sites:", ...sites
+      ].join("\n");
+      return copyText(message, sites.length === 1 ? "TAWAL site copied" : `${sites.length} TAWAL sites copied`);
     }
     if (!button.dataset.tcnCopy) return;
     const now = Date.now();
     refreshTime(now);
     if (button.disabled) return toast("Check the access time and FME message details.", "error");
     const entry = getTcnEntry(now);
-    copyText(formatTcnMessage(profile, button.dataset.tcnSite, button.dataset.tcnCopy, entry), `TCN message copied · ${entry.time} Riyadh`);
+    copyText(formatTcnMessage(profile, button.dataset.tcnSite, button.dataset.tcnCopy, entry), "TCN message copied");
   }
 
   return {mount, stop, refreshTime};

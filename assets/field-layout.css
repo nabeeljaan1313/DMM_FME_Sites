@@ -340,14 +340,32 @@
   border-top: 1px solid var(--line-soft);
 }
 
-.tcn-sites-missing {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
-  column-gap: 12px;
+.tcn-sites-missing .tcn-site {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 6px;
 }
 
-.tcn-sites-missing .tcn-site {
-  padding: 8px 0;
+.tcn-power-owner {
+  min-width: 0;
+  color: var(--muted);
+  font-size: .82rem;
+  overflow-wrap: anywhere;
+}
+
+.tcn-sites-missing .tcn-site-tawal {
+  padding-left: 9px;
+  border-inline-start: 3px solid #b42333;
+  background: #fff1f2;
+  color: #962032;
+}
+
+.tcn-site-tawal .tcn-power-owner {
+  color: inherit;
+  font-weight: 700;
 }
 
 .tcn-record {
@@ -387,10 +405,9 @@
 }
 
 .tcn-record-actions {
-  justify-content: space-between;
+  justify-content: flex-end;
 }
 
-.tcn-record-actions p,
 .tcn-validity-window {
   margin: 4px 0;
   color: var(--muted);

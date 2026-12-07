@@ -41,7 +41,7 @@ export function createMonthlyPlanner({endpoint, esc, icons, siteById, restrictio
   let category = "";
   let perDay = 3;
   const expanded = new Set();
-  const tcn = createTcnView({endpoint, esc, copyText, toast});
+  const tcn = createTcnView({endpoint, esc, siteById, copyText, toast});
   let tcnMode = false;
   let queue;
   let pendingDelete;
