@@ -718,9 +718,11 @@ function renderAdminWorkspace() {
 }
 function handleAdminError(error) { if(/token|session|unauthorized/i.test(error.message)){state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();}toast(error.message,"error"); }
 
-function refreshVisibleMaps(mapKind = "") {
-  const maps = mapKind === "nearby" ? [state.nearbyMap] : mapKind === "planner" ? [planner.map()] : [state.nearbyMap,planner.map()];
-  setTimeout(() => maps.forEach((map) => map?.invalidateSize()),160);
+function refreshVisibleMaps() {
+  setTimeout(() => {
+    if (state.route === "nearby") state.nearbyMap?.invalidateSize();
+    if (state.route === "planner") planner.map()?.invalidateSize();
+  }, 160);
 }
 
 async function toggleMapFullscreen(button) {

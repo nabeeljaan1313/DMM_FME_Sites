@@ -54,40 +54,6 @@ const CATEGORY_LEGEND = Object.entries(PMR_CATEGORIES).map(([category, label]) =
   `<span><i class="pmr-dot" data-marker="${category}">${MAP_MARKS[category] || ""}</i> ${label}</span>`
 ).join("");
 
-function placeMapLabels(map, markers, canvas) {
-  const area = canvas.getBoundingClientRect();
-  if (!area.width || !area.height) return;
-  canvas.classList.toggle("pmr-compact-labels", map.getZoom() <= 12);
-  const entries = markers.getLayers().flatMap((marker) => {
-    const label = marker.getTooltip()?.getElement();
-    if (!label) return [];
-    label.style.translate = "";
-    const point = map.latLngToContainerPoint(marker.getLatLng());
-    if (point.x < 0 || point.y < 0 || point.x > area.width || point.y > area.height) return [];
-    return [{label, point}];
-  });
-
-  const placed = [...canvas.closest(".pmr-map-panel").querySelectorAll(".pmr-map-actions, .pmr-legend")]
-    .map((control) => control.getBoundingClientRect())
-    .filter((box) => box.bottom > area.top && box.top < area.bottom);
-  const measured = entries.map(({label, point}) => ({label, point, box:label.getBoundingClientRect()}));
-  for (const {label, point, box} of measured) {
-    const {width, height} = box;
-    const clampX = (x) => Math.max(area.left + 3, Math.min(x, area.right - width - 3));
-    const clampY = (y) => Math.max(area.top + 3, Math.min(y, area.bottom - height - 3));
-    const leftSide = area.left + point.x - width - 15;
-    const columnStep = width + 4;
-    const columnPositions = [box.left, leftSide, box.left + columnStep, leftSide - columnStep].map(clampX);
-    const rowStep = height + 3;
-    const candidates = [0, -1, 1, -2, 2, -3, 3, -4, 4].flatMap((row) => columnPositions.map((left) => ({
-      left, top:clampY(box.top + row * rowStep)
-    })));
-    const selected = candidates.find(({left, top}) => !placed.some((other) =>
-      left < other.right + 2 && left + width + 2 > other.left && top < other.bottom + 2 && top + height + 2 > other.top)) || candidates[0];
-    placed.push({...selected, right:selected.left + width, bottom:selected.top + height});
-    label.style.translate = `${selected.left - box.left}px ${selected.top - box.top}px`;
-  }
-}
 const MANUAL_DAYS = ["#ffe250", "#58edff", "#ff9cda", "#c9ff70", "#d5caff"];
 
 export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, restrictionFor, baseMap, haversine, formatDistance, mapsUrl, copyText, toast}) {
@@ -95,7 +61,6 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
   let mode = "monthly";
   let map;
   let markers;
-  let labelFrame;
   let location;
   let days = [];
   let sourceRows = [];
@@ -104,7 +69,6 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
 
   function stop() {
     monthly.stop();
-    cancelAnimationFrame(labelFrame);
     map?.remove();
     map = undefined;
     markers = undefined;
@@ -237,13 +201,6 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     }, {enableHighAccuracy:true, timeout:12000, maximumAge:15000});
   }
 
-  function scheduleMapLabels() {
-    cancelAnimationFrame(labelFrame);
-    labelFrame = requestAnimationFrame(() => {
-      if (map && markers) placeMapLabels(map, markers, element("plannerMap"));
-    });
-  }
-
   function renderPlan(rows, perDay, planMode, {keepMapView = false} = {}) {
     sourceRows = rows;
     sitesPerDay = perDay;
@@ -315,7 +272,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       canvas.replaceChildren();
       map = baseMap("plannerMap");
       markers = L.layerGroup().addTo(map);
-      map.on("moveend zoomend resize", scheduleMapLabels);
+      map.on("zoom", () => canvas.classList.toggle("pmr-compact-labels", map.getZoom() <= 12));
     }
     markers.clearLayers();
     const bounds = [];
@@ -332,7 +289,7 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
       const title = [site.siteId, site.woType, site.restriction && "No photography"].filter(Boolean).join(" · ");
       L.marker(position, {icon, title, alt:title}).addTo(markers)
         .bindTooltip(esc(site.siteId), {
-          permanent:true, direction:"right", offset:[category === "sceco" ? 22 : 11,0],
+          permanent:true, direction:"top", offset:[0,-10],
           className:site.restriction ? "pmr-map-id pmr-map-id-restricted" : "pmr-map-id"
         })
         .bindPopup(() => popupContent(site, index + 1, stopIndex + 1), {maxWidth:260, maxHeight:236, autoPanPadding:[14,14]});
@@ -352,7 +309,6 @@ export function createPlanner({view, icons, endpoint, esc, norm, key, siteById, 
     }
     if (bounds.length) {
       if (!keepMapView || !hadMap) map.fitBounds(bounds, {padding:[32,32], maxZoom:16});
-      scheduleMapLabels();
     } else {
       map.remove();
       map = undefined;

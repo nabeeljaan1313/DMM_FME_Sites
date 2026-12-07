@@ -636,37 +636,32 @@
   top: max(8px, env(safe-area-inset-top));
   right: max(8px, env(safe-area-inset-right));
   display: grid;
-  gap: 6px;
+  gap: 0;
 }
 
-.pmr-map-control {
+.pmr-map-control,
+.pmr-map-control.fullscreen-button.active {
   display: grid;
   place-items: center;
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 1px solid #fff9;
+  border: 0;
   border-radius: 9px;
-  background: rgb(255 255 255 / 82%);
-  color: #141b25;
-  box-shadow: 0 1px 5px #10172245;
+  background: transparent;
+  color: #fff;
   cursor: pointer;
 }
 
-.pmr-map-control:hover,
 .pmr-map-control:focus-visible {
-  background: #fff;
+  outline: 2px solid #fff;
+  outline-offset: -5px;
 }
 
 .pmr-map-control svg {
-  width: 19px;
-  height: 19px;
-}
-
-.pmr-map-control.fullscreen-button.active {
-  border-color: #fff9;
-  background: rgb(255 255 255 / 82%);
-  color: #141b25;
+  width: 17px;
+  height: 17px;
+  filter: drop-shadow(0 1px 1px #0e1624) drop-shadow(0 0 2px #0e1624);
 }
 
 .pmr-map-control.fullscreen-button svg:last-child,
@@ -680,16 +675,14 @@
 
 .pmr-location-control {
   border-radius: 50%;
-  color: #16478c;
 }
 
 .pmr-location-control svg circle {
   fill: currentColor;
 }
 
-.pmr-location-control.active {
-  background: #e9f3ff;
-  box-shadow: 0 0 0 2px #2069b8, 0 1px 5px #10172245;
+.pmr-location-control.active svg circle {
+  fill: #58b6ff;
 }
 
 .pmr-location-control[aria-busy="true"] {
