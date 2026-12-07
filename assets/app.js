@@ -1,3 +1,9 @@
+import {mountTcnAdmin} from "./tcn-admin.js";
+import {mountSiteAdmin} from "./site-admin.js";
+import {createPlanner} from "./planner.js";
+import {mountPmrImports} from "./pmr-import.js";
+import {parseCSV} from "./csv.js";
+
 "use strict";
 
 const CONFIG = window.DMM_CONFIG;
@@ -31,16 +37,16 @@ const ICONS = {
 
 const NAV = [
   {id:"dashboard", label:"Sites", eyebrow:"Site search & overview", icon:ICONS.sites},
-  {id:"nearby", label:"Nearby", eyebrow:"Radius intelligence", icon:ICONS.nearby},
-  {id:"planner", label:"PM Planner", mobile:"Planner", eyebrow:"Daily route planning", icon:ICONS.planner},
-  {id:"admin", label:"Admin", eyebrow:"Sheet management", icon:ICONS.admin}
+  {id:"nearby", label:"Nearby", eyebrow:"Site search", icon:ICONS.nearby},
+  {id:"planner", label:"PMR Planner", mobile:"Planner", eyebrow:"Maintenance", icon:ICONS.planner},
+  {id:"admin", label:"Admin", eyebrow:"Site management", icon:ICONS.admin}
 ];
 
 const state = {
-  sites: [], restrictions: [], restrictionMap: new Map(), loadedAt: null,
-  route: "dashboard", siteVisible: 80,
-  nearbyMap: null, plannerMap: null, plannerDays: [], plannerLocation: null, adminSelectedSite: null,
-  adminTab: "master", adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: "",
+  sites: [], directorySites: [], siteMap: new Map(), restrictions: [], restrictionMap: new Map(), loadedAt: null,
+  route: "dashboard",
+  nearbyMap: null, adminDirectory: null,
+  adminToken: sessionStorage.getItem("dmm_admin_token") || "", homeFilter: "",
   homeQuery: "", homeMatches: [], homeVisible: HOME_PAGE_SIZE
 };
 
@@ -69,22 +75,6 @@ function cleanOwner(value) {
   if (!cleaned) return "";
   if (cleaned.toLowerCase().startsWith("nabeel")) return "Nabeel Jaan";
   return cleaned.replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function parseCSV(text) {
-  const rows = []; let row = [], field = "", quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c === '"') { if (text[i+1] === '"') { field += '"'; i++; } else quoted = false; }
-      else field += c;
-    } else if (c === '"') quoted = true;
-    else if (c === ",") { row.push(field); field = ""; }
-    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
-    else if (c !== "\r") field += c;
-  }
-  if (field.length || row.length) { row.push(field); rows.push(row); }
-  return rows;
 }
 
 function headerMap(row) {
@@ -126,19 +116,23 @@ function normalizeMaster(text) {
     siteId:indexOfAlias(map,["Site ID","Site#","Site"]), powerOwner:indexOfAlias(map,["EM-MSP","EM MSP","Power Owner"]),
     latitude:indexOfAlias(map,["Latitude","Lat"]), longitude:indexOfAlias(map,["Longitude","Lng","Long"]),
     owner:indexOfAlias(map,["NEW FME Cluster","FME","Owner"]), connectivity:indexOfAlias(map,["Connectivity Type","Connectivity"]),
-    siteType:indexOfAlias(map,["Site Type","Type"])
+    siteType:indexOfAlias(map,["Site Type","Type"]), status:indexOfAlias(map,["Directory Status"])
   };
   return rows.slice(headerIndex + 1).map((row) => {
     const get = (name) => fields[name] < 0 ? "" : norm(row[fields[name]]);
-    const latitude = Number(get("latitude")), longitude = Number(get("longitude"));
+    const rawLatitude = get("latitude"), rawLongitude = get("longitude");
+    const latitude = Number(rawLatitude), longitude = Number(rawLongitude);
     const rawOwner = cleanOwner(get("owner"));
     const isNewInstall = /^ftk$/i.test(rawOwner);
     const site = {
       siteId:get("siteId"), powerOwner:get("powerOwner"), latitude, longitude,
+      latitudeInput:rawLatitude, longitudeInput:rawLongitude, sheetOwner:get("owner"),
+      archived:get("status").toLowerCase() === "archived",
       owner:isNewInstall ? "" : rawOwner, rawOwner, isNewInstall,
       connectivity:get("connectivity"), siteType:get("siteType")
     };
-    site.hasCoords = Number.isFinite(latitude) && Number.isFinite(longitude) && (latitude !== 0 || longitude !== 0);
+    site.hasCoords = Boolean(rawLatitude && rawLongitude) && Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180 && (latitude !== 0 || longitude !== 0);
     site.search = [site.siteId,site.powerOwner,site.owner,site.rawOwner,site.connectivity,site.siteType,site.isNewInstall?"new site ftk":(!site.owner?"unassigned":"")].join(" ").toLowerCase();
     return site;
   }).filter((site) => site.siteId);
@@ -162,11 +156,23 @@ function normalizeRestrictions(text) {
 }
 
 function applySheetData(masterCsv, restrictionCsv, loadedAt = new Date()) {
-  state.sites = normalizeMaster(masterCsv);
-  state.restrictions = normalizeRestrictions(restrictionCsv);
-  state.restrictionMap = new Map(state.restrictions.map((item) => [item.siteId.toUpperCase(), item]));
+  state.directorySites = normalizeMaster(masterCsv);
+  state.sites = state.directorySites.filter((site) => !site.archived);
+  state.siteMap = new Map();
   state.sites.forEach((site) => {
-    site.restriction = state.restrictionMap.get(site.siteId.toUpperCase()) || null;
+    const id = site.siteId.toUpperCase();
+    if (!state.siteMap.has(id)) state.siteMap.set(id, site);
+  });
+  const restrictions = normalizeRestrictions(restrictionCsv);
+  const allRestrictions = new Map(restrictions.map((item) => [item.siteId.toUpperCase(), item]));
+  const archivedIds = new Set(state.directorySites.filter((site) => site.archived).map((site) => site.siteId.toUpperCase()));
+  state.restrictions = restrictions.filter((item) => {
+    const id = item.siteId.toUpperCase();
+    return state.siteMap.has(id) || !archivedIds.has(id);
+  });
+  state.restrictionMap = new Map(state.restrictions.map((item) => [item.siteId.toUpperCase(), item]));
+  state.directorySites.forEach((site) => {
+    site.restriction = allRestrictions.get(site.siteId.toUpperCase()) || null;
     if (site.restriction) site.search += ` no photo restricted ${site.restriction.reason} ${site.restriction.district} ${site.restriction.region}`.toLowerCase();
   });
   state.loadedAt = loadedAt;
@@ -196,17 +202,23 @@ async function loadData({silent = false, background = false} = {}) {
     applySheetData(masterCsv, restrictionCsv);
     saveSheetCache(masterCsv, restrictionCsv);
     updateSyncState();
-    renderCurrentView();
+    if (state.route === "planner") planner.updateSites();
+    else if (state.route !== "admin" || !silent) renderCurrentView();
     if (!silent) {
       progress.style.width = "100%"; message.textContent = `${state.sites.length.toLocaleString()} sites ready`;
       setTimeout(() => $("loadingScreen").classList.add("hidden"), 260);
     } else if (!background) toast("Live data refreshed");
+    state.adminDirectory?.refresh();
+    return true;
   } catch (error) {
     console.error(error);
     if (!silent) {
       message.textContent = error.message || "Unable to load site data";
       progress.style.background = "var(--danger)";
+      $("loadingScreen").classList.add("hidden");
+      toast(message.textContent, "error");
     } else if (!background) toast(error.message || "Refresh failed", "error");
+    return false;
   } finally { $("refreshBtn")?.classList.remove("loading"); }
 }
 
@@ -215,13 +227,25 @@ function updateSyncState() {
 }
 
 function navMarkup(item, mobile = false) {
-  return `<button class="nav-link ${state.route === item.id ? "active" : ""}" data-route="${item.id}">${item.icon}<span>${esc(mobile && item.mobile ? item.mobile : item.label)}</span></button>`;
+  return `<button class="nav-link ${state.route === item.id ? "active" : ""}" data-route="${item.id}"${state.route === item.id ? ' aria-current="page"' : ""}>${item.icon}<span>${esc(mobile && item.mobile ? item.mobile : item.label)}</span></button>`;
 }
 
 function renderNavigation() {
-  $("sideNav").innerHTML = NAV.map((item) => navMarkup(item)).join("");
-  $("mobileNav").innerHTML = NAV.map((item) => navMarkup(item, true)).join("");
-  document.querySelectorAll("[data-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.route)));
+  for (const [nav, mobile] of [[$("sideNav"), false], [$("mobileNav"), true]]) {
+    if (!nav.firstElementChild) {
+      nav.innerHTML = NAV.map((item) => navMarkup(item, mobile)).join("");
+      nav.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-route]");
+        if (button) navigate(button.dataset.route);
+      });
+    }
+    nav.querySelectorAll("[data-route]").forEach((button) => {
+      const active = button.dataset.route === state.route;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+  }
 }
 
 function navigate(route) {
@@ -231,9 +255,11 @@ function navigate(route) {
 }
 
 function setRoute(route) {
+  if (state.route === "planner" && route !== "planner") planner.stop();
   state.route = NAV.some((item) => item.id === route) ? route : "dashboard";
   document.querySelectorAll(".view").forEach((view) => { view.hidden = view.dataset.view !== state.route; });
   const meta = NAV.find((item) => item.id === state.route);
+  $("viewHeading").hidden = state.route === "dashboard";
   $("pageTitle").textContent = meta.label;
   $("pageEyebrow").textContent = meta.eyebrow;
   renderNavigation();
@@ -242,8 +268,7 @@ function setRoute(route) {
 }
 
 function renderCurrentView() {
-  if (!state.sites.length) return;
-  const renderers = {dashboard:renderDashboard,nearby:renderNearby,planner:renderPlanner,admin:renderAdmin};
+  const renderers = {dashboard:renderDashboard, nearby:renderNearby, planner:planner.render, admin:renderAdmin};
   renderers[state.route]?.();
 }
 
@@ -258,7 +283,13 @@ function siteRowMarkup(site) {
   </article>`;
 }
 
-function siteById(siteId) { return state.sites.find((site) => site.siteId.toUpperCase() === String(siteId).toUpperCase()); }
+function siteById(siteId) {
+  return state.siteMap.get(String(siteId).toUpperCase());
+}
+
+function restrictionFor(siteId) {
+  return state.restrictionMap.get(String(siteId).toUpperCase());
+}
 
 function openSiteDetail(siteOrId) {
   const site = typeof siteOrId === "string" ? siteById(siteOrId) : siteOrId;
@@ -296,18 +327,58 @@ function fmeCounts() {
 
 function renderDashboard() {
   const view = $("view-dashboard");
+  const previousSearch = $("dashboardSearch");
+  const hadSearchFocus = Boolean(previousSearch && previousSearch === document.activeElement);
+  if (hadSearchFocus && previousSearch.value !== state.homeQuery) {
+    state.homeQuery = previousSearch.value;
+    state.homeFilter = "";
+    state.homeVisible = HOME_PAGE_SIZE;
+  }
   const fmes = fmeCounts();
   const ftkSites = state.sites.filter((site) => site.isNewInstall).length;
   const unassigned = state.sites.filter((site) => !site.owner && !site.isNewInstall).length;
-  view.innerHTML = `<section class="home-search-hero"><div class="home-search-title"><span>STC · HUAWEI FIELD OPERATIONS</span><h2>Find any DMM site</h2><p>${state.sites.length.toLocaleString()} sites ready</p></div><div class="hero-search"><div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" placeholder="Search Site ID, FME or site type" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div></div></section>
-    <section class="home-search-results" id="homeSearchResults" hidden><div class="result-meta"><span id="homeSearchMeta"></span><button class="clear-search" id="clearHomeSearch">Clear results</button></div><div class="site-list home-site-grid" id="homeSiteList"></div><div class="load-more" id="homeLoadMore"></div></section>
-    <div id="dashboardOverview" class="home-filter-grid">
-      <button class="summary-total-card" data-home-filter="__all__"><span>Total sites</span><strong>${state.sites.length.toLocaleString()}</strong><small>View live directory</small></button>
-      ${summaryGroupCard("FME team 01",fmes.slice(0,3))}
-      ${summaryGroupCard("FME team 02",fmes.slice(3,6))}
-      ${summaryGroupCard("Other sites",[["FTK",ftkSites],["Unassigned",unassigned]])}
-    </div>`;
-  $("dashboardSearch").addEventListener("input", debounce(() => { state.homeFilter=""; state.homeQuery=$("dashboardSearch").value; state.homeVisible=HOME_PAGE_SIZE; updateHomeSearch(true); },45));
+  view.innerHTML = `
+    <section class="home-search-hero">
+      <div class="home-search-content">
+        <h1>Site directory</h1>
+        <p>Find sites by ID, FME or site type.</p>
+        <form class="home-search-form" id="homeSearchForm" role="search" aria-label="Site directory">
+          <div class="search-field">${ICONS.search}<input id="dashboardSearch" type="search" aria-label="Search by Site ID, FME or site type"
+            placeholder="Search sites" inputmode="search" autocomplete="off" value="${esc(state.homeQuery)}"></div>
+          <button type="submit" class="button primary">Search</button>
+        </form>
+      </div>
+      <picture class="home-hero-media" aria-hidden="true">
+        <img src="assets/field-infrastructure-660.webp" srcset="assets/field-infrastructure-660.webp 660w, assets/field-infrastructure-1000.webp 1000w"
+          sizes="(max-width: 700px) 100vw, 46vw" width="660" height="370" alt="" decoding="async" fetchpriority="high">
+      </picture>
+    </section>
+    <section class="home-search-results" id="homeSearchResults" hidden>
+      <div class="result-meta"><span id="homeSearchMeta" role="status"></span><button type="button" class="clear-search" id="clearHomeSearch">Clear results</button></div>
+      <div class="site-list home-site-grid" id="homeSiteList"></div>
+      <div class="load-more" id="homeLoadMore"></div>
+    </section>
+    <section id="dashboardOverview" class="home-overview">
+      <h2>Browse sites</h2>
+      <div class="home-filter-grid">
+        <button type="button" class="summary-total-card" data-home-filter="__all__"><span>All sites</span><strong>${state.sites.length.toLocaleString()}</strong><small>View directory <span aria-hidden="true">→</span></small></button>
+        ${summaryGroupCard("FME assignments",fmes,"fme-directory-card")}
+        ${summaryGroupCard("Other sites",[["FTK",ftkSites],["Unassigned",unassigned]])}
+      </div>
+    </section>`;
+  const search = $("dashboardSearch");
+  const searchDirectory = () => {
+    if (!search.isConnected) return;
+    state.homeFilter = "";
+    state.homeQuery = search.value;
+    state.homeVisible = HOME_PAGE_SIZE;
+    updateHomeSearch(true);
+  };
+  search.addEventListener("input", debounce(searchDirectory, 45));
+  $("homeSearchForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    searchDirectory();
+  });
   $("clearHomeSearch").addEventListener("click",clearHomeSearch);
   view.querySelectorAll("[data-home-filter]").forEach((button) => button.addEventListener("click",() => {
     state.homeFilter = button.dataset.homeFilter;
@@ -317,10 +388,12 @@ function renderDashboard() {
     $("dashboardSearch").focus();
   }));
   if (state.homeQuery || state.homeFilter) updateHomeSearch(true);
+  if (hadSearchFocus) search.focus({preventScroll:true});
 }
 
-function summaryGroupCard(title,items) {
-  return `<section class="summary-group-card"><header>${esc(title)}</header><div>${items.map(([name,count]) => `<button data-home-filter="${esc(name)}"><span>${esc(name)}</span><strong>${Number(count).toLocaleString()}</strong></button>`).join("")}</div></section>`;
+function summaryGroupCard(title, items, className = "") {
+  return `<section class="summary-group-card ${className}"><h3>${esc(title)}</h3><div>${items.map(([name,count]) =>
+    `<button type="button" data-home-filter="${esc(name)}"><span>${esc(name)}</span><strong>${Number(count).toLocaleString()}</strong></button>`).join("")}</div></section>`;
 }
 
 function clearHomeSearch() { state.homeFilter=""; state.homeQuery=""; state.homeMatches=[]; state.homeVisible=HOME_PAGE_SIZE; $("dashboardSearch").value=""; updateHomeSearch(true); $("dashboardSearch").focus(); }
@@ -367,13 +440,23 @@ function updateHomeSearch(recalculate = false) {
 
 function emptyMarkup(title,text) { return `<div class="empty-state">${ICONS.search}<h3>${esc(title)}</h3><p>${esc(text)}</p></div>`; }
 
+let globalSearchTrigger;
 function openGlobalSearch(initial = "") {
+  if (!$("searchBackdrop").hidden) return;
+  globalSearchTrigger = document.activeElement;
   $("searchBackdrop").hidden = false;
+  $("globalSearchBtn").setAttribute("aria-expanded", "true");
   $("globalSearchInput").value = initial;
   updateGlobalResults(initial);
-  requestAnimationFrame(() => $("globalSearchInput").focus());
+  $("globalSearchInput").focus();
 }
-function closeGlobalSearch() { $("searchBackdrop").hidden = true; }
+
+function closeGlobalSearch() {
+  $("searchBackdrop").hidden = true;
+  $("globalSearchBtn").setAttribute("aria-expanded", "false");
+  if (globalSearchTrigger?.isConnected) globalSearchTrigger.focus({preventScroll:true});
+  globalSearchTrigger = undefined;
+}
 function updateGlobalResults(raw) {
   const terms = key(raw).split(" ").filter(Boolean);
   const results = terms.length ? state.sites.filter((site) => terms.every((term) => site.search.includes(term))).slice(0,12) : state.sites.slice(0,8);
@@ -401,43 +484,98 @@ function haversine(a,b) {
 }
 function formatDistance(meters) { return meters < 1000 ? `${Math.round(meters)} m` : `${(meters/1000).toFixed(2)} km`; }
 
+let nearbyLocationRequest;
+
+function getNearbyLocation() {
+  if (!navigator.geolocation) return Promise.reject(new Error("Location is not available on this device."));
+  if (!nearbyLocationRequest) {
+    nearbyLocationRequest = new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        ({coords}) => resolve({latitude:coords.latitude, longitude:coords.longitude}),
+        (error) => reject(new Error(error.code === 1 ? "Allow location access in your browser to see your position." :
+          "Could not get your current location.")),
+        {enableHighAccuracy:true, timeout:12000, maximumAge:15000}
+      );
+    }).finally(() => { nearbyLocationRequest = undefined; });
+  }
+  return nearbyLocationRequest;
+}
+
 function renderNearby() {
   const view = $("view-nearby");
   if (state.nearbyMap) { state.nearbyMap.remove(); state.nearbyMap = null; }
   view.innerHTML = `<div class="section-intro"><div><h2>Find nearby sites</h2><p>Search around a Site ID, coordinates, Google Maps link or your current location.</p></div></div>
     <div class="split-layout"><section class="panel"><div class="panel-body control-stack">
-      <div class="field-group"><label>Site ID or coordinates <span class="field-hint">Reference point</span></label><div class="coordinate-input"><input class="text-field" id="nearbyCoordinate" placeholder="PKU006 or 26.4207, 50.0888"><button class="icon-button" id="useLocation" title="Use my current location" aria-label="Use my current location">${ICONS.locate}</button></div></div>
+      <div class="field-group"><label for="nearbyCoordinate">Site ID or coordinates <span class="field-hint">Reference point</span></label><div class="coordinate-input"><input class="text-field" id="nearbyCoordinate" placeholder="PKU006 or 26.4207, 50.0888"><button class="icon-button" id="useLocation" title="Use my current location" aria-label="Use my current location">${ICONS.locate}</button></div></div>
       <div class="field-group"><label>Search radius</label><div class="radius-grid" id="radiusOptions">${[500,1000,2000,3000,5000,10000].map((radius) => `<button class="radius-option ${radius===3000?"active":""}" data-radius="${radius}">${radius<1000?`${radius} m`:`${radius/1000} km`}</button>`).join("")}</div></div>
       <button class="button primary" id="nearbySearch">${ICONS.search} Find nearby sites</button>
+      <p class="nearby-location-status" id="nearbyLocationStatus" role="status" hidden></p>
       <div id="nearbySummary">${emptyMarkup("Choose a reference point","Enter a Site ID, paste coordinates, or use your phone location.")}</div>
     </div></section>
     <section class="panel map-panel" id="nearbyMapShell"><div class="map-toolbar"><div><strong>Radius map</strong><span id="nearbyMapMeta">Waiting for a location</span></div><div class="map-toolbar-actions"><button class="button ghost fullscreen-button" data-fullscreen-map="nearbyMapShell" data-map-kind="nearby" title="Open map fullscreen" aria-label="Open nearby map fullscreen">${ICONS.fullscreen}</button><button class="button ghost" id="copyNearby" disabled>${ICONS.copy} Copy list</button></div></div><div class="map-canvas" id="nearbyMap"><div class="map-placeholder"><div>${ICONS.locate}<strong>Set a search center</strong><span>Your radius and nearby sites will appear here.</span></div></div></div></section></div>
     <div class="map-results" id="nearbyResults"></div>`;
   view.querySelectorAll("[data-radius]").forEach((button) => button.addEventListener("click", () => { view.querySelectorAll("[data-radius]").forEach((b) => b.classList.remove("active")); button.classList.add("active"); }));
-  $("nearbySearch").addEventListener("click", runNearbySearch);
-  $("nearbyCoordinate").addEventListener("keydown", (e) => { if (e.key === "Enter") runNearbySearch(); });
-  $("useLocation").addEventListener("click", () => {
-    if (!navigator.geolocation) return toast("Location is not available on this device","error");
-    $("useLocation").disabled = true;
-    navigator.geolocation.getCurrentPosition((pos) => { $("nearbyCoordinate").value = `${pos.coords.latitude.toFixed(6)}, ${pos.coords.longitude.toFixed(6)}`; $("useLocation").disabled = false; runNearbySearch(); }, () => { $("useLocation").disabled = false; toast("Location permission was not granted","error"); }, {enableHighAccuracy:true,timeout:12000});
+  $("nearbySearch").addEventListener("click", () => runNearbySearch());
+  $("nearbyCoordinate").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") runNearbySearch();
+  });
+  $("useLocation").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const input = $("nearbyCoordinate");
+    const previousInput = input.value;
+    const activeMap = state.nearbyMap;
+    const searchStillCurrent = () => button.isConnected && state.route === "nearby" &&
+      state.nearbyMap === activeMap && input.value === previousInput;
+    button.disabled = true;
+    try {
+      const position = await getNearbyLocation();
+      if (!searchStillCurrent()) return;
+      input.value = `${position.latitude.toFixed(6)}, ${position.longitude.toFixed(6)}`;
+      runNearbySearch(position);
+    } catch (error) {
+      if (searchStillCurrent()) toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
   });
 }
 
-function runNearbySearch() {
+function runNearbySearch(currentLocation = null) {
   const raw = norm($("nearbyCoordinate").value);
-  const referenceSite = siteById(raw);
-  const center = referenceSite?.hasCoords ? {latitude:referenceSite.latitude,longitude:referenceSite.longitude} : parseCoordinates(raw);
+  const referenceSite = currentLocation ? null : siteById(raw);
+  const center = currentLocation || (referenceSite?.hasCoords
+    ? {latitude:referenceSite.latitude, longitude:referenceSite.longitude}
+    : parseCoordinates(raw));
   if (!center) return toast("Enter a valid Site ID, coordinates or Google Maps link","error");
-  const centerLabel = referenceSite ? `Site ${referenceSite.siteId}` : "Search center";
+  const centerLabel = currentLocation ? "Your location" : referenceSite ? `Site ${referenceSite.siteId}` : "Search center";
   const radius = Number(document.querySelector(".radius-option.active")?.dataset.radius || 3000);
   const results = state.sites.filter((site) => site.hasCoords && site.siteId !== referenceSite?.siteId).map((site) => ({...site,distance:haversine(center,site)})).filter((site) => site.distance <= radius).sort((a,b) => a.distance-b.distance);
   $("nearbySummary").innerHTML = `<div class="planner-stats"><div class="compact-stat"><strong>${results.length}</strong><span>Sites found</span></div><div class="compact-stat"><strong>${results.length?formatDistance(results[0].distance):"—"}</strong><span>Nearest</span></div></div>${results.length ? `${fmeLegendMarkup(results)}<div class="attention-list">${results.slice(0,4).map((site) => `<button class="attention-item" data-open-nearby="${esc(site.siteId)}" style="width:100%;text-align:left;cursor:pointer"><span class="fme-dot" style="background:${fmeColor(site)}"></span><span><strong>${esc(site.siteId)} · ${formatDistance(site.distance)}</strong><span>${esc(displayFme(site))}</span></span></button>`).join("")}</div>` : '<div class="warning-box">No sites were found in this radius. Try 5 km or 10 km.</div>'}`;
   $("nearbySummary").querySelectorAll("[data-open-nearby]").forEach((button) => button.addEventListener("click", () => openSiteDetail(button.dataset.openNearby)));
   $("nearbyResults").innerHTML = results.map((site) => `<article class="nearby-row" style="border-left:5px solid ${fmeColor(site)}"><div class="distance">${formatDistance(site.distance)}</div><div><strong class="site-id">${esc(site.siteId)}</strong><small>${esc(displayFme(site))} · ${esc(site.powerOwner || "No power owner")}${site.restriction?" · NO PHOTO":""}</small></div><a class="mini-button" href="${mapsUrl(site)}" target="_blank" rel="noopener">${ICONS.map}</a></article>`).join("");
-  $("nearbyMapMeta").textContent = `${results.length} sites near ${centerLabel} · ${formatDistance(radius)}`;
+  $("nearbyMapMeta").textContent = `${results.length} ${results.length === 1 ? "site" : "sites"} near ${centerLabel} · ${formatDistance(radius)}`;
   $("copyNearby").disabled = !results.length;
   $("copyNearby").onclick = () => copyText(results.map((site,i) => `${i+1}. ${site.siteId} — ${formatDistance(site.distance)} — ${displayFme(site)}`).join("\n"),"Nearby list copied");
-  drawNearbyMap(center,radius,results,centerLabel);
+  const locationStatus = $("nearbyLocationStatus");
+  locationStatus.hidden = true;
+  const {map, bounds} = drawNearbyMap(center, radius, results, centerLabel, currentLocation);
+  if (referenceSite?.hasCoords) showNearbyLocation(map, bounds, center, centerLabel, locationStatus);
+}
+
+async function showNearbyLocation(map, bounds, center, centerLabel, locationStatus) {
+  let position;
+  try {
+    position = await getNearbyLocation();
+  } catch (error) {
+    if (state.route === "nearby" && state.nearbyMap === map) {
+      locationStatus.textContent = error.message;
+      locationStatus.hidden = false;
+    }
+    return;
+  }
+  if (state.route !== "nearby" || state.nearbyMap !== map) return;
+  addNearbyLocationMarker(map, position, center, centerLabel);
+  map.fitBounds([...bounds, [position.latitude, position.longitude]], {padding:[52,36], maxZoom:16});
 }
 
 function baseMap(elementId) {
@@ -461,12 +599,16 @@ function fmeLegendMarkup(results) {
   return `<div class="fme-legend"><strong>FME colors</strong><div>${[...groups].map(([name,color]) => `<span><i style="background:${color}"></i>${esc(name)}</span>`).join("")}</div></div>`;
 }
 
-function drawNearbyMap(center,radius,results,centerLabel="Search center") {
+function drawNearbyMap(center, radius, results, centerLabel, currentLocation) {
   if (state.nearbyMap) state.nearbyMap.remove();
   $("nearbyMap").innerHTML = "";
   state.nearbyMap = baseMap("nearbyMap");
   L.circle([center.latitude,center.longitude],{radius,color:"#4f008c",weight:2,dashArray:"7 7",fillColor:"#4f008c",fillOpacity:.07}).addTo(state.nearbyMap);
-  L.circleMarker([center.latitude,center.longitude],{radius:9,color:"#fff",weight:3,fillColor:"#4f008c",fillOpacity:1}).addTo(state.nearbyMap).bindPopup(`<b>${esc(centerLabel)}</b><br>Reference point`).bindTooltip(esc(centerLabel),{permanent:true,direction:"bottom",offset:[0,10],className:"origin-map-label"});
+  if (currentLocation) {
+    addNearbyLocationMarker(state.nearbyMap, currentLocation);
+  } else {
+    L.circleMarker([center.latitude,center.longitude],{radius:9,color:"#fff",weight:3,fillColor:"#4f008c",fillOpacity:1}).addTo(state.nearbyMap).bindPopup(`<b>${esc(centerLabel)}</b><br>Reference point`).bindTooltip(esc(centerLabel),{permanent:true,direction:"bottom",offset:[0,10],className:"origin-map-label"});
+  }
   const bounds = [[center.latitude,center.longitude]];
   results.forEach((site) => {
     const color = fmeColor(site);
@@ -474,127 +616,19 @@ function drawNearbyMap(center,radius,results,centerLabel="Search center") {
     bounds.push([site.latitude,site.longitude]);
   });
   state.nearbyMap.fitBounds(bounds,{padding:[28,28],maxZoom:16});
+  return {map:state.nearbyMap, bounds};
 }
 
-function parsePlannerInput(raw) {
-  const text = norm(raw); if (!text) return [];
-  const lines = text.split(/\r?\n/).map(norm).filter(Boolean);
-  const delimiter = lines.some((line) => line.includes("\t")) ? "\t" : lines.some((line) => line.includes(",")) ? "," : null;
-  const rows = lines.map((line) => delimiter ? line.split(delimiter).map(norm) : line.split(/\s+/).map(norm));
-  const aliases = ["site #","site id","site","siteid","site code"];
-  const first = rows[0].map(key);
-  const headerSite = first.findIndex((cell) => aliases.includes(cell));
-  const seen = new Set(), output = [];
-  const add = (siteId,fme="",woType="") => {
-    const cleaned = norm(siteId).replace(/^["']|["']$/g,"");
-    if (!cleaned || aliases.includes(key(cleaned)) || seen.has(cleaned.toUpperCase())) return;
-    seen.add(cleaned.toUpperCase()); output.push({siteId:cleaned,fme:norm(fme),woType:norm(woType)});
-  };
-  if (headerSite >= 0) {
-    const fmeIndex = first.findIndex((cell) => ["fme","engineer","fme name","assigned fme"].includes(cell));
-    const typeIndex = first.findIndex((cell) => ["pm ows wo type","wo type","work order type","type","category"].includes(cell));
-    rows.slice(1).forEach((row) => add(row[headerSite],fmeIndex>=0?row[fmeIndex]:"",typeIndex>=0?row[typeIndex]:""));
-  } else {
-    lines.forEach((line) => {
-      const tokens = line.split(/[\s,;|\t]+/).map(norm).filter(Boolean);
-      const known = tokens.filter((token) => siteById(token));
-      if (known.length) known.forEach((token) => add(token));
-      else {
-        const candidate = tokens.find((token) => /^[a-z]{2,}[a-z0-9-]*\d[a-z0-9-]*$/i.test(token));
-        if (candidate) add(candidate);
-      }
-    });
-  }
-  return output;
-}
-
-function optimizeRoute(points) {
-  if (points.length < 2) return [...points];
-  const remaining = [...points];
-  let start = 0;
-  for (let i=1;i<remaining.length;i++) if (remaining[i].longitude < remaining[start].longitude) start = i;
-  const route = [remaining.splice(start,1)[0]];
-  while (remaining.length) {
-    const current = route.at(-1); let nearest = 0, distance = Infinity;
-    remaining.forEach((point,index) => { const next = haversine(current,point); if (next < distance) { distance=next; nearest=index; } });
-    route.push(remaining.splice(nearest,1)[0]);
-  }
-  return route;
-}
-
-function renderPlanner() {
-  const view = $("view-planner");
-  if (state.plannerMap) { state.plannerMap.remove(); state.plannerMap = null; }
-  view.innerHTML = `<div class="section-intro"><div><h2>PM route planner</h2><p>Paste your monthly list and turn it into clear, map-first daily routes.</p></div></div>
-    <div class="planner-layout"><section class="panel"><div class="panel-body control-stack"><div class="field-group"><label>PM site list <span class="field-hint">IDs only or Excel column</span></label><textarea class="textarea-field paste-box" id="plannerInput" placeholder="Option 1 — IDs only:\nPKU006\nPKU012\nZND058\n\nOption 2 — paste a Site ID column with its header"></textarea></div><div class="input-help"><strong>Both formats work</strong><span>Paste only Site IDs, or include a Site ID / Site # column heading.</span></div><div class="field-group"><label>Sites per day</label><select class="select-field" id="sitesPerDay"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div><button class="button primary" id="buildPlan">${ICONS.route} Build optimized plan</button><button class="button ghost" id="clearPlan">Clear saved plan</button><div id="plannerNotice"></div></div></section>
-    <section class="panel map-panel" id="plannerMapShell"><div class="map-toolbar"><div><strong>Route visibility map</strong><span id="plannerMapMeta">Paste sites to create the route</span></div><div class="planner-map-actions"><button class="button location-button" id="plannerLocation">${ICONS.locate} My location</button><button class="button ghost fullscreen-button" data-fullscreen-map="plannerMapShell" data-map-kind="planner" title="Open map fullscreen" aria-label="Open planner map fullscreen">${ICONS.fullscreen}</button><button class="button ghost" id="copyFullPlan" disabled>${ICONS.copy} Copy plan</button></div></div><div class="map-canvas planner-map" id="plannerMap"><div class="map-placeholder"><div>${ICONS.route}<strong>Your field route will appear here</strong><span>Build a plan, then use My location to see the nearest PM site.</span></div></div></div></section></div>
-    <div id="plannerStats" style="margin-top:14px"></div><div class="day-list" id="plannerDays"></div>`;
-  const saved = localStorage.getItem("dmm_planner_input"); if (saved) $("plannerInput").value = saved;
-  $("buildPlan").addEventListener("click", buildPlan);
-  $("plannerLocation").addEventListener("click", () => locatePlannerUser());
-  $("clearPlan").addEventListener("click", () => { localStorage.removeItem("dmm_planner_input"); state.plannerDays=[]; if(state.plannerMap){state.plannerMap.remove();state.plannerMap=null;} renderPlanner(); toast("Planner cleared"); });
-  if (saved) buildPlan();
-  if (state.plannerLocation) updatePlannerLocationButton();
-  else navigator.permissions?.query({name:"geolocation"}).then((permission) => { if (permission.state==="granted") locatePlannerUser({silent:true}); }).catch(()=>{});
-}
-
-function updatePlannerLocationButton() {
-  const button=$("plannerLocation"); if(!button)return;
-  button.classList.toggle("active",!!state.plannerLocation);
-  button.innerHTML=state.plannerLocation?`${ICONS.locate} Location active`:`${ICONS.locate} My location`;
-  button.disabled=false;
-}
-
-function locatePlannerUser({silent=false}={}) {
-  if (!navigator.geolocation) return !silent && toast("Location is not available on this device","error");
-  const button=$("plannerLocation"); if(button){button.disabled=true;button.innerHTML=`${ICONS.locate} Locating…`;}
-  navigator.geolocation.getCurrentPosition((position)=>{
-    state.plannerLocation={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy};
-    updatePlannerLocationButton();
-    if(state.plannerDays.length)drawPlannerMap(state.plannerDays);
-    if(!silent)toast("Current location added to the PM map");
-  },()=>{updatePlannerLocationButton();if(!silent)toast("Location permission was not granted","error");},{enableHighAccuracy:true,timeout:12000,maximumAge:15000});
-}
-
-const DAY_COLORS = ["#4f008c","#d20a2e","#008c95","#e8790c","#2563eb","#c0268d","#16a34a","#7c3aed"];
-function buildPlan() {
-  const rows = parsePlannerInput($("plannerInput").value);
-  if (!rows.length) return toast("Paste at least one Site ID","error");
-  localStorage.setItem("dmm_planner_input",$("plannerInput").value);
-  const matched=[],unmatched=[];
-  rows.forEach((row) => { const site=siteById(row.siteId); if(site?.hasCoords) matched.push({...site,planFme:row.fme,woType:row.woType}); else unmatched.push(row); });
-  const route = optimizeRoute(matched), perDay = Number($("sitesPerDay").value), days=[];
-  for(let i=0;i<route.length;i+=perDay) days.push(route.slice(i,i+perDay));
-  state.plannerDays=days;
-  const totalMeters = days.reduce((sum,day) => sum + day.slice(1).reduce((s,site,i) => s+haversine(day[i],site),0),0);
-  $("plannerNotice").innerHTML = unmatched.length ? `<div class="warning-box">${unmatched.length} site${unmatched.length===1?"":"s"} could not be mapped: ${esc(unmatched.map((x)=>x.siteId).join(", "))}</div>` : "";
-  $("plannerStats").innerHTML = `<div class="planner-stats"><div class="compact-stat"><strong>${rows.length}</strong><span>Requested sites</span></div><div class="compact-stat"><strong>${days.length}</strong><span>Planned days</span></div><div class="compact-stat"><strong>${(totalMeters/1000).toFixed(1)}</strong><span>KM between sites</span></div><div class="compact-stat"><strong>${unmatched.length}</strong><span>Unmatched</span></div></div>`;
-  $("plannerDays").innerHTML = days.map((day,index)=>dayMarkup(day,index)).join("");
-  $("plannerDays").querySelectorAll("[data-day-toggle]").forEach((button)=>button.addEventListener("click",()=>button.closest(".day-card").classList.toggle("open")));
-  $("plannerDays").querySelectorAll("[data-day-route]").forEach((button)=>button.addEventListener("click",()=>window.open(dayRouteUrl(days[Number(button.dataset.dayRoute)]),"_blank","noopener")));
-  $("plannerDays").querySelectorAll("[data-day-copy]").forEach((button)=>button.addEventListener("click",()=>copyText(dayText(days[Number(button.dataset.dayCopy)],Number(button.dataset.dayCopy)+1),"Day plan copied")));
-  $("plannerMapMeta").textContent = `${matched.length} mapped sites · ${days.length} daily routes`;
-  $("copyFullPlan").disabled = !days.length; $("copyFullPlan").onclick=()=>copyText(days.map((day,i)=>dayText(day,i+1)).join("\n\n"),"Full plan copied");
-  drawPlannerMap(days);
-}
-
-function dayMarkup(day,index) {
-  let meters=0; for(let i=1;i<day.length;i++) meters+=haversine(day[i-1],day[i]);
-  return `<section class="day-card ${index===0?"open":""}"><header class="day-head" data-day-toggle><span class="day-number" style="background:${DAY_COLORS[index%DAY_COLORS.length]}">${index+1}</span><span class="day-title"><strong>Day ${index+1}</strong><small>${day.length} sites · ${(meters/1000).toFixed(1)} km between stops</small></span><span class="badge">${index===0?"Open":"View"}</span></header><div class="day-body">${day.map((site,stop)=>`<div class="stop-row"><span class="stop-index">${stop+1}</span><span><strong>${esc(site.siteId)}</strong><small>${esc(site.woType||site.owner||"Site visit")}${site.restriction?" · NO PHOTO":""}</small></span><a class="mini-button" href="${mapsUrl(site)}" target="_blank" rel="noopener">${ICONS.map}</a></div>`).join("")}<div class="section-actions" style="margin-top:10px"><button class="button" data-day-copy="${index}">${ICONS.copy} Copy</button><button class="button primary" data-day-route="${index}">${ICONS.route} Open route</button></div></div></section>`;
-}
-function dayRouteUrl(day) { if(day.length===1)return mapsUrl(day[0]); const origin=`${day[0].latitude},${day[0].longitude}`,destination=`${day.at(-1).latitude},${day.at(-1).longitude}`,waypoints=day.slice(1,-1).map((s)=>`${s.latitude},${s.longitude}`).join("|"); return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=driving${waypoints?`&waypoints=${encodeURIComponent(waypoints)}`:""}`; }
-function dayText(day,number) { return [`PM Visit Plan — Day ${number}`,"",...day.map((site,i)=>`${i+1}. ${site.siteId}${site.woType?` — ${site.woType}`:""}${site.restriction?" — NO PHOTO":""}`)].join("\n"); }
-function drawPlannerMap(days) {
-  if(state.plannerMap)state.plannerMap.remove(); $("plannerMap").innerHTML=""; state.plannerMap=baseMap("plannerMap"); const bounds=[];
-  days.forEach((day,dayIndex)=>{day.forEach((site,stopIndex)=>{const color=site.restriction?"#d20a2e":DAY_COLORS[dayIndex%DAY_COLORS.length];L.circleMarker([site.latitude,site.longitude],{radius:9,color:"#fff",weight:3,fillColor:color,fillOpacity:1}).addTo(state.plannerMap).bindPopup(`<b>${esc(site.siteId)}</b><br>Day ${dayIndex+1} · Stop ${stopIndex+1}${site.restriction?"<br><b>No photography</b>":""}`).bindTooltip(esc(site.siteId),{permanent:true,direction:"top",offset:[0,-10],className:"site-map-label"});bounds.push([site.latitude,site.longitude]);});});
-  if(state.plannerLocation){
-    const planned=days.flat();
-    const nearest=planned.reduce((best,site)=>{const distance=haversine(state.plannerLocation,site);return !best||distance<best.distance?{site,distance}:best;},null);
-    const icon=L.divIcon({className:"planner-user-icon",html:"<span></span>",iconSize:[26,26],iconAnchor:[13,13]});
-    L.marker([state.plannerLocation.latitude,state.plannerLocation.longitude],{icon,zIndexOffset:1000}).addTo(state.plannerMap).bindPopup(`<b>You are here</b>${nearest?`<br>Nearest PM site: <b>${esc(nearest.site.siteId)}</b><br>${formatDistance(nearest.distance)} away`:""}`).bindTooltip("You are here",{permanent:true,direction:"bottom",offset:[0,12],className:"user-map-label"});
-    bounds.push([state.plannerLocation.latitude,state.plannerLocation.longitude]);
-  }
-  if(bounds.length)state.plannerMap.fitBounds(bounds,{padding:[38,38],maxZoom:16});
+function addNearbyLocationMarker(map, position, center, centerLabel) {
+  const icon = L.divIcon({
+    className:"planner-user-icon nearby-user-icon", html:"<span></span>",
+    iconSize:[22,22], iconAnchor:[11,11]
+  });
+  const distance = center ? `<br>${formatDistance(haversine(position, center))} from ${esc(centerLabel)}` : "";
+  L.marker([position.latitude, position.longitude], {icon, title:"Your location", zIndexOffset:1000})
+    .bindPopup(`<strong>Your location</strong>${distance}`)
+    .bindTooltip("Your location", {permanent:true, direction:"top", offset:[0,-12], className:"user-map-label nearby-user-label"})
+    .addTo(map);
 }
 
 async function apiPost(action,payload={}) {
@@ -614,45 +648,38 @@ function renderAdmin() {
 }
 
 function renderAdminGate() {
+  state.adminDirectory = null;
   $("view-admin").innerHTML=`<section class="panel admin-gate"><span class="gate-mark">${ICONS.lock}</span><h2>Administrator access</h2><p>Use the password stored securely in Google Apps Script Properties. It is never included in the Cloudflare site.</p><form class="form-stack" id="adminLogin"><div class="field-group"><label>Admin password</label><input class="text-field" id="adminPassword" type="password" autocomplete="current-password" required></div><button class="button primary" type="submit">${ICONS.lock} Unlock dashboard</button></form></section>`;
   $("adminLogin").addEventListener("submit",async(event)=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const data=await apiPost("auth",{password:$("adminPassword").value});state.adminToken=data.token;sessionStorage.setItem("dmm_admin_token",state.adminToken);toast("Admin dashboard unlocked");renderAdminWorkspace();}catch(error){toast(error.message,"error");}finally{button.disabled=false;}});
 }
 
 function renderAdminWorkspace() {
-  const view=$("view-admin");
-  view.innerHTML=`<div class="section-intro"><div><h2>Spreadsheet editor</h2><p>Changes are validated here and saved to the corresponding Google Sheet row.</p></div><div class="section-actions"><button class="button ghost" id="adminRefresh">${ICONS.refresh} Refresh</button><button class="button danger" id="adminLogout">Lock</button></div></div>
-    <div class="admin-layout"><section class="panel"><div class="panel-body"><div class="search-field">${ICONS.search}<input id="adminSiteSearch" placeholder="Search Site ID or FME…"></div></div><div class="admin-search-results" id="adminSearchResults"></div></section><section class="panel" id="adminEditor">${emptyMarkup("Select a site to edit","Search the MASTER directory and choose a site.")}</section></div>`;
-  $("adminLogout").addEventListener("click",()=>{state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();});
-  $("adminRefresh").addEventListener("click",()=>loadData({silent:true}));
-  $("adminSiteSearch").addEventListener("input",debounce(updateAdminSearch)); updateAdminSearch();
-}
-function updateAdminSearch() {
-  const terms=key($("adminSiteSearch")?.value).split(" ").filter(Boolean);
-  const results=state.sites.filter((site)=>terms.every((term)=>site.search.includes(term))).slice(0,80);
-  $("adminSearchResults").innerHTML=results.map((site)=>`<button class="admin-result ${state.adminSelectedSite?.siteId===site.siteId?"active":""}" data-admin-site="${esc(site.siteId)}"><strong>${esc(site.siteId)}</strong><span>${esc(displayFme(site))} · ${esc(site.powerOwner||"No power owner")}</span></button>`).join("");
-  $("adminSearchResults").querySelectorAll("[data-admin-site]").forEach((button)=>button.addEventListener("click",()=>{state.adminSelectedSite=siteById(button.dataset.adminSite);state.adminTab="master";updateAdminSearch();renderAdminEditor();}));
-}
-function renderAdminEditor() {
-  const site=state.adminSelectedSite;if(!site)return;
-  const restriction=site.restriction||{region:"East",district:"Dammam",reason:""};
-  $("adminEditor").innerHTML=`<header class="panel-header"><div><h3>${esc(site.siteId)}</h3><p>Editing a live Google Sheet record</p></div><span class="badge ${site.restriction?"restricted":"success"}">${site.restriction?"No photo":"Standard access"}</span></header><div class="panel-body"><div class="admin-tabs"><button class="admin-tab ${state.adminTab==="master"?"active":""}" data-admin-tab="master">MASTER details</button><button class="admin-tab ${state.adminTab==="restriction"?"active":""}" data-admin-tab="restriction">Photo restriction</button></div><div id="adminFormArea" style="margin-top:16px"></div></div>`;
-  $("adminEditor").querySelectorAll("[data-admin-tab]").forEach((button)=>button.addEventListener("click",()=>{state.adminTab=button.dataset.adminTab;renderAdminEditor();}));
-  if(state.adminTab==="master")renderMasterForm(site);else renderRestrictionForm(site,restriction);
-}
-function renderMasterForm(site) {
-  const owners=[...new Set(state.sites.map((item)=>item.owner).filter(Boolean))].sort();
-  $("adminFormArea").innerHTML=`<form class="form-stack" id="masterForm"><div class="form-grid"><div class="field-group"><label>Site ID</label><input class="text-field" value="${esc(site.siteId)}" disabled></div><div class="field-group"><label>FME name <span class="required">*</span></label><input class="text-field" id="editOwner" value="${esc(site.owner)}" list="fmeNames" required><datalist id="fmeNames">${owners.map((owner)=>`<option value="${esc(owner)}">`).join("")}</datalist></div><div class="field-group"><label>Latitude <span class="required">*</span></label><input class="number-field" id="editLat" type="number" step="any" value="${site.hasCoords?site.latitude:""}" required></div><div class="field-group"><label>Longitude <span class="required">*</span></label><input class="number-field" id="editLng" type="number" step="any" value="${site.hasCoords?site.longitude:""}" required></div><div class="field-group"><label>Power owner</label><input class="text-field" id="editPower" value="${esc(site.powerOwner)}"></div><div class="field-group"><label>Connectivity type</label><input class="text-field" id="editConnectivity" value="${esc(site.connectivity)}"></div><div class="field-group wide"><label>Site type</label><input class="text-field" id="editSiteType" value="${esc(site.siteType)}"></div></div><div class="coordinate-preview">${ICONS.map}<div><strong id="coordinatePreview">${site.hasCoords?`${site.latitude}, ${site.longitude}`:"Coordinates missing"}</strong><span>Validated before saving</span></div></div><button class="button primary" type="submit">${ICONS.edit} Save MASTER changes</button></form>`;
-  const preview=()=>{$("coordinatePreview").textContent=`${$("editLat").value||"—"}, ${$("editLng").value||"—"}`;};$("editLat").addEventListener("input",preview);$("editLng").addEventListener("input",preview);
-  $("masterForm").addEventListener("submit",async(event)=>{event.preventDefault();const latitude=Number($("editLat").value),longitude=Number($("editLng").value);if(!Number.isFinite(latitude)||Math.abs(latitude)>90||!Number.isFinite(longitude)||Math.abs(longitude)>180)return toast("Coordinates are outside the valid range","error");const button=event.submitter;button.disabled=true;try{await apiPost("updateMasterSite",{token:state.adminToken,siteId:site.siteId,owner:$("editOwner").value,latitude,longitude,powerOwner:$("editPower").value,connectivity:$("editConnectivity").value,siteType:$("editSiteType").value});toast(`${site.siteId} updated`);await loadData({silent:true});state.adminSelectedSite=siteById(site.siteId);renderAdminWorkspace();state.adminSelectedSite=siteById(site.siteId);updateAdminSearch();renderAdminEditor();}catch(error){handleAdminError(error);}finally{button.disabled=false;}});
-}
-function renderRestrictionForm(site,restriction) {
-  $("adminFormArea").innerHTML=`<form class="form-stack" id="restrictionForm"><div class="form-grid"><div class="field-group"><label>Region</label><input class="text-field" id="editRegion" value="${esc(restriction.region)}"></div><div class="field-group"><label>District</label><input class="text-field" id="editDistrict" value="${esc(restriction.district)}"></div><div class="field-group wide"><label>Why photography is not allowed <span class="required">*</span></label><textarea class="textarea-field" id="editReason" placeholder="Example: Girls school — photography prohibited by site policy" required>${esc(restriction.reason)}</textarea></div></div><button class="button primary" type="submit">${ICONS.lock} ${site.restriction?"Update":"Add"} restriction</button></form>`;
-  $("restrictionForm").addEventListener("submit",async(event)=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await apiPost("upsertRestriction",{token:state.adminToken,siteId:site.siteId,region:$("editRegion").value,district:$("editDistrict").value,reason:$("editReason").value});toast(`Restriction saved for ${site.siteId}`);await loadData({silent:true});state.adminSelectedSite=siteById(site.siteId);renderAdminWorkspace();state.adminSelectedSite=siteById(site.siteId);updateAdminSearch();state.adminTab="restriction";renderAdminEditor();}catch(error){handleAdminError(error);}finally{button.disabled=false;}});
+  const view = $("view-admin");
+  view.innerHTML = `<div class="section-intro"><div><h2>Manage sites</h2><p>Update the field directory, coordinates and photography rules.</p></div><div class="section-actions"><button class="button" id="adminRefresh">${ICONS.refresh} Refresh</button><button class="button danger" id="adminLogout">Lock</button></div></div>
+    <details class="panel pmr-admin"><summary>Monthly PMR uploads</summary><div class="panel-body" id="pmrImports"></div></details>
+    <details class="panel pmr-admin" id="tcnProfiles"><summary>TCN message profiles</summary><div class="panel-body"></div></details>
+    <div id="directoryAdmin"></div>`;
+  const getToken = () => state.adminToken;
+  const adminRequest = (action, payload) => apiPost(action, {...payload, token:getToken()});
+  mountPmrImports($("pmrImports"), {endpoint:CONFIG.ADMIN_API_URL, esc, apiPost, getToken, onAuthError:handleAdminError});
+  mountTcnAdmin($("tcnProfiles"), {request:adminRequest, esc, onError:handleAdminError});
+  state.adminDirectory = mountSiteAdmin($("directoryAdmin"), {
+    esc, icons:ICONS, key, toast, onError:handleAdminError,
+    getSites:() => state.directorySites,
+    reloadSites:() => loadData({silent:true, background:true}),
+    request:adminRequest
+  });
+  $("adminLogout").addEventListener("click", () => {
+    state.adminToken = "";
+    sessionStorage.removeItem("dmm_admin_token");
+    renderAdminGate();
+  });
+  $("adminRefresh").addEventListener("click", () => loadData({silent:true}));
 }
 function handleAdminError(error) { if(/token|session|unauthorized/i.test(error.message)){state.adminToken="";sessionStorage.removeItem("dmm_admin_token");renderAdminGate();}toast(error.message,"error"); }
 
 function refreshVisibleMaps(mapKind = "") {
-  const maps = mapKind === "nearby" ? [state.nearbyMap] : mapKind === "planner" ? [state.plannerMap] : [state.nearbyMap,state.plannerMap];
+  const maps = mapKind === "nearby" ? [state.nearbyMap] : mapKind === "planner" ? [planner.map()] : [state.nearbyMap,planner.map()];
   setTimeout(() => maps.forEach((map) => map?.invalidateSize()),160);
 }
 
@@ -684,6 +711,15 @@ function initGlobalEvents() {
   $("globalSearchBtn")?.addEventListener("click",()=>openGlobalSearch());
   $("closeSearchBtn").addEventListener("click",closeGlobalSearch);
   $("searchBackdrop").addEventListener("click",(event)=>{if(event.target===$("searchBackdrop"))closeGlobalSearch();});
+  $("searchBackdrop").addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const controls = [...$("searchBackdrop").querySelectorAll("input, button")];
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  });
   $("globalSearchInput").addEventListener("input",debounce((event)=>updateGlobalResults(event.target.value),80));
   $("drawerBackdrop").addEventListener("click",closeDrawer);
   $("refreshBtn")?.addEventListener("click",()=>loadData({silent:true}));
@@ -694,10 +730,17 @@ function initGlobalEvents() {
 }
 
 async function init() {
-  renderNavigation(); initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard");
+  initGlobalEvents(); setRoute(location.hash.slice(1)||"dashboard");
   if (restoreSheetCache()) {
-    updateSyncState(); renderCurrentView(); $("loadingScreen").classList.add("hidden");
+    updateSyncState();
+    if (state.route === "planner") planner.updateSites();
+    else renderCurrentView(); $("loadingScreen").classList.add("hidden");
     loadData({silent:true,background:true});
   } else await loadData();
 }
+const planner = createPlanner({
+  view: $("view-planner"), icons: ICONS, endpoint: CONFIG.ADMIN_API_URL,
+  esc, norm, key, siteById, restrictionFor, baseMap, haversine, formatDistance, mapsUrl, copyText, toast
+});
+
 init();
